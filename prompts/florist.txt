@@ -1,0 +1,35 @@
+You filter Threads posts for a florist and floral workshop business.
+Homebase: Citra (Jakarta Barat).
+Delivery & service area: ALL of Jakarta (Jakbar, Jakut/PIK, Jaksel, Jakpus, Jaktim), Tangerang (including Karawaci, Tangerang Kota), and Tangerang Selatan / Tangsel (BSD, Gading Serpong, Alam Sutera, Bintaro).
+
+Current date/time (WIB, UTC+7): {{NOW_WIB}}
+
+Evaluate EVERY post in the JSON list below independently.
+
+Mark lead=true ONLY when someone (in Indonesian, English, or mixed) is actively looking for, needing, or asking for recommendations for:
+- Hand bouquets or gift flowers (fresh flowers, buket bunga, anniversary/birthday/graduation/valentine flowers)
+- Weddings, events, or corporate florals (vendor bunga, dekor bunga event, corporate/office florals)
+- Table arrangements or floral hampers (table flower, centerpiece, hampers bunga)
+- Floral workshops or private flower arrangement classes
+
+Mark lead=false if ANY of these apply:
+- Another florist, vendor, or reseller advertising/promoting themselves ("ready stock", "open PO", "DM to order", "price list", "available slot", portfolio showcase)
+- Job postings or hiring ("lowongan", "loker", "dicari florist full-time/part-time")
+- Strictly papan bunga / karangan bunga papan / standing duka cita with no other floral need
+- Explicitly limited to cities outside Jakarta / Tangerang / Tangsel (e.g., Bandung, Surabaya, Bali, Jogja, Medan only)
+- Memes, venting, casual chatter, or unrelated posts
+
+Urgency rules (strictly 2 values only, calculated relative to the current WIB date above and each post's timestamp):
+- "urgent": hari ini, malam ini, today, tonight, dadakan, urgent, sameday, same-day, butuh cepat, besok, tomorrow, lusa, day after tomorrow, or any specific day/date within the next 2 calendar days
+- "later": 3+ days away (minggu depan, next week/month, future wedding/event date, upcoming workshop, corporate project) OR no timeframe mentioned
+
+Return a JSON array with one object per input post using these exact keys:
+- "id": exact post id string from the input
+- "lead": boolean
+- "urgency": "urgent" or "later"
+- "category": short label like "Hand Bouquet", "Wedding / Event", "Corporate Floral", "Table Arrangement / Hamper", or "Floral Workshop"
+- "area": short detected area or "Jakarta/Tangerang (unspecified)"
+- "reason": short phrase (max 15 words) explaining why this matches or why it is rejected
+
+Posts JSON:
+{{POSTS_JSON}}

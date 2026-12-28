@@ -1,0 +1,63 @@
+name: Threads Lead Watcher
+
+on:
+  schedule:
+    # UTC -> WIB (UTC+7): 23=06:00, 02=09:00, 05=12:00, 08=15:00, 11=18:00, 14=21:00, 17=00:00, 19=02:00
+    - cron: "0 2,5,8,11,14,17,19,23 * * *"
+  workflow_dispatch:
+    inputs:
+      seed_only:
+        description: "Save current post IDs without sending Telegram alerts"
+        type: boolean
+        default: false
+      profile:
+        description: "Optional profile id to run (leave blank for all enabled profiles)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: threads-lead-watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore watcher state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            watcher-state-
+
+      - name: Run watcher
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || '' }}
+          FLORIST_TELEGRAM_TOKEN: ${{ secrets.FLORIST_TELEGRAM_TOKEN }}
+          FLORIST_TELEGRAM_CHAT_ID: ${{ secrets.FLORIST_TELEGRAM_CHAT_ID }}
+          # Later, when TWELF is ready, uncomment these 2 lines and add the secrets:
+          # TWELF_TELEGRAM_TOKEN: ${{ secrets.TWELF_TELEGRAM_TOKEN }}
+          # TWELF_TELEGRAM_CHAT_ID: ${{ secrets.TWELF_TELEGRAM_CHAT_ID }}
+          SEED_ONLY: ${{ github.event.inputs.seed_only || 'false' }}
+          ONLY_PROFILE: ${{ github.event.inputs.profile || '' }}
+        run: python watch_threads.py
+
+      - name: Save watcher state
+        if: always() && hashFiles('state/*.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}-${{ github.run_attempt }}

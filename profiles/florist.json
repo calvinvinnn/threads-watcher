@@ -1,0 +1,32 @@
+{
+  "id": "florist",
+  "name": "Florist Watcher",
+  "enabled": true,
+  "telegram_token_env": "FLORIST_TELEGRAM_TOKEN",
+  "telegram_chat_id_env": "FLORIST_TELEGRAM_CHAT_ID",
+  "prompt_file": "prompts/florist.txt",
+  "search_type": "RECENT",
+  "search_mode": "KEYWORD",
+  "limit_per_query": 50,
+  "skip_replies": true,
+  "initial_lookback_hours": 24,
+  "always_alert_terms": [],
+  "ignore_usernames": [],
+  "exclude_terms": [],
+  "queries": [
+    "rekomendasi florist jakarta",
+    "cari florist jakarta",
+    "butuh florist",
+    "florist jakarta barat",
+    "florist pik",
+    "florist bsd",
+    "florist gading serpong",
+    "florist tangsel",
+    "florist tangerang",
+    "buket bunga jakarta",
+    "cari buket",
+    "rekomendasi buket",
+    "event florist jakarta",
+    "flower workshop jakarta"
+  ]
+}
