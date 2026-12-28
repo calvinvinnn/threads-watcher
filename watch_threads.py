@@ -14,7 +14,7 @@ THREADS_SEARCH_URL = "https://graph.threads.com/v1.0/keyword_search"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PROFILES_DIR = Path("profiles")
 STATE_DIR = Path("state")
 

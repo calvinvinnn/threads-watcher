@@ -38,7 +38,7 @@ Add these **5 secrets** under **Settings -> Secrets and variables -> Actions -> 
 - `FLORIST_TELEGRAM_TOKEN` — florist Telegram bot token (from `@BotFather`)
 - `FLORIST_TELEGRAM_CHAT_ID` — florist Telegram group/chat ID
 
-Optional: To override the default Gemini model (`gemini-2.5-flash`), add a plain-text **Variable** named `GEMINI_MODEL` under **Settings -> Secrets and variables -> Actions -> Variables**.
+Optional: To override the default Gemini model (`gemini-3.5-flash-lite`), add a plain-text **Variable** named `GEMINI_MODEL` under **Settings -> Secrets and variables -> Actions -> Variables**.
 
 ### 4. First Run
 1. Run **Actions -> Threads Lead Watcher -> Run workflow** with `seed_only = true` to record existing posts without sending alerts.
