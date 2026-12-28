@@ -265,10 +265,58 @@ def classify_batch(
     return None
 
 
-def format_alert(profile_name: str, result: dict, post: dict) -> str:
+def build_sample_posts(now_dt: datetime) -> list[dict]:
+    """Generate 3 realistic Indonesian florist sample posts for end-to-end testing."""
+    iso_now = now_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    return [
+        {
+            "id": "sample_urgent_1",
+            "username": "sample_buyer_pik",
+            "timestamp": iso_now,
+            "is_reply": False,
+            "permalink": "https://www.threads.com",
+            "text": (
+                "Guys rekomendasi florist daerah PIK atau Jakbar dong, "
+                "butuh buket bunga fresh buat anniversary besok sore, dadakan banget 😭"
+            ),
+        },
+        {
+            "id": "sample_later_2",
+            "username": "sample_bride_bsd",
+            "timestamp": iso_now,
+            "is_reply": False,
+            "permalink": "https://www.threads.com",
+            "text": (
+                "Lagi cari vendor florist buat dekor bunga intimate wedding "
+                "bulan depan di daerah BSD / Gading Serpong, ada rekomen?"
+            ),
+        },
+        {
+            "id": "sample_promo_3",
+            "username": "sample_florist_shop",
+            "timestamp": iso_now,
+            "is_reply": False,
+            "permalink": "https://www.threads.com",
+            "text": (
+                "OPEN PO buket wisuda & fresh flower Jakarta Barat! "
+                "Ready stock hari ini, DM to order untuk price list ya kak 🌸✨"
+            ),
+        },
+    ]
+
+
+def format_alert(
+    profile_name: str,
+    result: dict,
+    post: dict,
+    *,
+    is_test: bool = False,
+) -> str:
     urgency_raw = str(result.get("urgency") or "later").strip().lower()
     urgency_key = "urgent" if urgency_raw == "urgent" else "later"
     badge = URGENCY_BADGES[urgency_key]
+    if is_test:
+        badge = f"🧪 [TEST] {badge}"
 
     category = html.escape(str(result.get("category") or profile_name).strip())
     area = html.escape(str(result.get("area") or "").strip())
@@ -305,6 +353,7 @@ def run_profile(
     gemini_api_key: str,
     gemini_model: str,
     seed_only: bool = False,
+    test_sample: bool = False,
     state_dir: Path = STATE_DIR,
 ) -> int:
     profile_id = profile["id"]
@@ -319,7 +368,10 @@ def run_profile(
         return 1
 
     prompt_template = Path(profile["prompt_file"]).read_text(encoding="utf-8")
-    state = load_state(profile_id, state_dir=state_dir)
+    state = load_state(profile_id, state_dir=state_dir) if not test_sample else {
+        "last_run_unix": 0,
+        "seen_ids": [],
+    }
     seen_ids = state["seen_ids"]
     seen_set = set(seen_ids)
 
@@ -352,66 +404,71 @@ def run_profile(
     classified_count = 0
 
     try:
-        # 1. Fetch and deduplicate across all queries first
-        for entry in profile.get("queries", []):
-            if isinstance(entry, dict):
-                q_text = entry["q"]
-                q_mode = entry.get("search_mode", search_mode)
-            else:
-                q_text = str(entry)
-                q_mode = search_mode
-
-            posts, err = search_threads(
-                threads_token, q_text, since_unix, search_type, q_mode, limit
-            )
-            if err is not None:
-                code = err.get("code")
-                msg = err.get("message", "Unknown Threads API error")
-                print(f"[{profile_id}] API error on '{q_text}': {err}")
-                if code == 190:
-                    send_telegram(
-                        tg_token,
-                        tg_chat_id,
-                        f"⚠️ <b>{html.escape(profile_name)} paused:</b> Threads access token expired or invalid (code 190). Check the refresh workflow.",
-                    )
-                    had_fatal_error = True
-                    break
-                if code == 10:
-                    send_telegram(
-                        tg_token,
-                        tg_chat_id,
-                        f"⚠️ <b>{html.escape(profile_name)} error:</b> Permission denied ({html.escape(str(msg))}). Verify threads_keyword_search approval.",
-                    )
-                    had_fatal_error = True
-                    break
-                had_partial_error = True
-                continue
-
-            for post in posts:
-                post_id = str(post.get("id", "")).strip()
-                text = str(post.get("text", "")).strip()
-                if not post_id or not text:
-                    continue
-                if skip_replies and post.get("is_reply") is True:
-                    continue
-                username = str(post.get("username") or "").strip().lstrip("@").lower()
-                if username and username in ignore_usernames:
-                    continue
-
+        # 1. Fetch and deduplicate across all queries first (or load sample posts in test mode)
+        if test_sample:
+            for post in build_sample_posts(now_dt):
                 fetched_count += 1
-                if post_id in seen_set or post_id in candidates:
-                    continue
-                candidates[post_id] = post
+                candidates[str(post["id"])] = post
+        else:
+            for entry in profile.get("queries", []):
+                if isinstance(entry, dict):
+                    q_text = entry["q"]
+                    q_mode = entry.get("search_mode", search_mode)
+                else:
+                    q_text = str(entry)
+                    q_mode = search_mode
 
-            time.sleep(0.4)
+                posts, err = search_threads(
+                    threads_token, q_text, since_unix, search_type, q_mode, limit
+                )
+                if err is not None:
+                    code = err.get("code")
+                    msg = err.get("message", "Unknown Threads API error")
+                    print(f"[{profile_id}] API error on '{q_text}': {err}")
+                    if code == 190:
+                        send_telegram(
+                            tg_token,
+                            tg_chat_id,
+                            f"⚠️ <b>{html.escape(profile_name)} paused:</b> Threads access token expired or invalid (code 190). Check the refresh workflow.",
+                        )
+                        had_fatal_error = True
+                        break
+                    if code == 10:
+                        send_telegram(
+                            tg_token,
+                            tg_chat_id,
+                            f"⚠️ <b>{html.escape(profile_name)} error:</b> Permission denied ({html.escape(str(msg))}). Verify threads_keyword_search approval.",
+                        )
+                        had_fatal_error = True
+                        break
+                    had_partial_error = True
+                    continue
+
+                for post in posts:
+                    post_id = str(post.get("id", "")).strip()
+                    text = str(post.get("text", "")).strip()
+                    if not post_id or not text:
+                        continue
+                    if skip_replies and post.get("is_reply") is True:
+                        continue
+                    username = str(post.get("username") or "").strip().lstrip("@").lower()
+                    if username and username in ignore_usernames:
+                        continue
+
+                    fetched_count += 1
+                    if post_id in seen_set or post_id in candidates:
+                        continue
+                    candidates[post_id] = post
+
+                time.sleep(0.4)
 
         # 2. Seed mode: mark current posts as seen without calling Gemini or Telegram
-        if not had_fatal_error and seed_only:
+        if not had_fatal_error and seed_only and not test_sample:
             for post_id in candidates:
                 seen_set.add(post_id)
                 seen_ids.append(post_id)
 
-        # 3. Normal watch mode: direct mentions -> pre-filter -> batched Gemini -> Telegram
+        # 3. Normal watch / test_sample mode: direct mentions -> pre-filter -> batched Gemini -> Telegram
         elif not had_fatal_error and candidates:
             to_classify: list[dict] = []
 
@@ -427,7 +484,11 @@ def run_profile(
                         "reason": f"Matched direct keyword: {matched_term}",
                     }
                     try:
-                        send_telegram(tg_token, tg_chat_id, format_alert(profile_name, result, post))
+                        send_telegram(
+                            tg_token,
+                            tg_chat_id,
+                            format_alert(profile_name, result, post, is_test=test_sample),
+                        )
                         alerts_sent += 1
                         seen_set.add(post_id)
                         seen_ids.append(post_id)
@@ -465,10 +526,17 @@ def run_profile(
                         continue
 
                     classified_count += 1
+                    if test_sample:
+                        print(
+                            f"[{profile_id}] sample {post_id}: lead={result.get('lead')} "
+                            f"urgency={result.get('urgency')} reason={result.get('reason')}"
+                        )
                     if bool(result.get("lead")):
                         try:
                             send_telegram(
-                                tg_token, tg_chat_id, format_alert(profile_name, result, post)
+                                tg_token,
+                                tg_chat_id,
+                                format_alert(profile_name, result, post, is_test=test_sample),
                             )
                             alerts_sent += 1
                             time.sleep(0.3)
@@ -480,17 +548,23 @@ def run_profile(
                     seen_set.add(post_id)
                     seen_ids.append(post_id)
     finally:
-        next_last_run = (
-            now_unix if (not had_fatal_error and not had_partial_error) else state["last_run_unix"]
-        )
-        save_state(profile_id, next_last_run, seen_ids, state_dir=state_dir)
+        if not test_sample:
+            next_last_run = (
+                now_unix
+                if (not had_fatal_error and not had_partial_error)
+                else state["last_run_unix"]
+            )
+            save_state(profile_id, next_last_run, seen_ids, state_dir=state_dir)
 
+    mode_label = "test_sample" if test_sample else ("seed" if seed_only else "watch")
     print(
-        f"[{profile_id}] mode={'seed' if seed_only else 'watch'} | "
+        f"[{profile_id}] mode={mode_label} | "
         f"fetched={fetched_count} | unique_new={len(candidates)} | "
         f"classified={classified_count} | alerts_sent={alerts_sent}"
     )
-    return 1 if had_fatal_error else 0
+    if had_fatal_error or (test_sample and had_partial_error):
+        return 1
+    return 0
 
 
 def main() -> int:
@@ -498,12 +572,13 @@ def main() -> int:
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
     seed_only = env_bool("SEED_ONLY", default=False)
+    test_sample = env_bool("TEST_SAMPLE", default=False)
     only_profile = os.environ.get("ONLY_PROFILE", "").strip()
 
-    if not threads_token:
+    if not test_sample and not threads_token:
         print("Missing THREADS_ACCESS_TOKEN.", file=sys.stderr)
         return 1
-    if not seed_only and not gemini_api_key:
+    if (test_sample or not seed_only) and not gemini_api_key:
         print("Missing GEMINI_API_KEY.", file=sys.stderr)
         return 1
 
@@ -531,6 +606,7 @@ def main() -> int:
                 gemini_api_key=gemini_api_key,
                 gemini_model=gemini_model,
                 seed_only=seed_only,
+                test_sample=test_sample,
             ),
         )
 

@@ -10,6 +10,10 @@ on:
         description: "Save current post IDs without sending Telegram alerts"
         type: boolean
         default: false
+      test_sample:
+        description: "Test Gemini + Telegram with 3 sample posts (no Meta token needed)"
+        type: boolean
+        default: false
       profile:
         description: "Optional profile id to run (leave blank for all enabled profiles)"
         type: string
@@ -34,6 +38,7 @@ jobs:
           python-version: "3.11"
 
       - name: Restore watcher state
+        if: github.event.inputs.test_sample != 'true'
         uses: actions/cache/restore@v4
         with:
           path: state
@@ -52,11 +57,12 @@ jobs:
           # TWELF_TELEGRAM_TOKEN: ${{ secrets.TWELF_TELEGRAM_TOKEN }}
           # TWELF_TELEGRAM_CHAT_ID: ${{ secrets.TWELF_TELEGRAM_CHAT_ID }}
           SEED_ONLY: ${{ github.event.inputs.seed_only || 'false' }}
+          TEST_SAMPLE: ${{ github.event.inputs.test_sample || 'false' }}
           ONLY_PROFILE: ${{ github.event.inputs.profile || '' }}
         run: python watch_threads.py
 
       - name: Save watcher state
-        if: always() && hashFiles('state/*.json') != ''
+        if: always() && github.event.inputs.test_sample != 'true' && hashFiles('state/*.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state

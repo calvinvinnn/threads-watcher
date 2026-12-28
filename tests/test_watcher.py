@@ -262,6 +262,57 @@ class TestRunProfileOffline(unittest.TestCase):
         self.assertIn("1", res)
         self.assertEqual(mock_http.call_count, 2)
 
+    @patch.dict(os.environ, {"TEST_TG_TOKEN": "tok", "TEST_TG_CHAT": "123"}, clear=False)
+    @patch("watch_threads.time.sleep", return_value=None)
+    @patch("watch_threads.send_telegram")
+    @patch("watch_threads.classify_batch")
+    @patch("watch_threads.search_threads")
+    def test_sample_mode_skips_meta_and_state_writes(
+        self, mock_search, mock_classify, mock_telegram, _mock_sleep
+    ):
+        mock_classify.return_value = {
+            "sample_urgent_1": {
+                "id": "sample_urgent_1",
+                "lead": True,
+                "urgency": "urgent",
+                "category": "Hand Bouquet",
+                "area": "PIK",
+                "reason": "Needs bouquet tomorrow",
+            },
+            "sample_later_2": {
+                "id": "sample_later_2",
+                "lead": True,
+                "urgency": "later",
+                "category": "Wedding / Event",
+                "area": "BSD",
+                "reason": "Wedding next month",
+            },
+            "sample_promo_3": {
+                "id": "sample_promo_3",
+                "lead": False,
+                "urgency": "later",
+                "category": "Other",
+                "area": "",
+                "reason": "Vendor promo",
+            },
+        }
+
+        rc = watch_threads.run_profile(
+            self.profile,
+            threads_token="",
+            gemini_api_key="g",
+            gemini_model="gemini-2.5-flash",
+            test_sample=True,
+            state_dir=self.state_dir,
+        )
+        self.assertEqual(rc, 0)
+        mock_search.assert_not_called()
+        mock_classify.assert_called_once()
+        self.assertEqual(mock_telegram.call_count, 2)
+        self.assertIn("🧪 [TEST] 🔴 URGENT", mock_telegram.call_args_list[0][0][2])
+        self.assertIn("🧪 [TEST] 🔵 LATER", mock_telegram.call_args_list[1][0][2])
+        self.assertFalse((self.state_dir / "florist.json").exists())
+
 
 class TestRefreshTokenOffline(unittest.TestCase):
     @patch.dict(
