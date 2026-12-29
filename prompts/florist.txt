@@ -28,7 +28,7 @@ Return a JSON array with one object per input post using these exact keys:
 - "lead": boolean
 - "urgency": "urgent" or "later"
 - "category": short label like "Hand Bouquet", "Wedding / Event", "Corporate Floral", "Table Arrangement / Hamper", or "Floral Workshop"
-- "area": short detected area or "Jakarta/Tangerang (unspecified)"
+- "area": short detected area (e.g., "PIK", "Jakarta Barat", "BSD / Gading Serpong") or "Jakarta / Tangerang"
 - "reason": short phrase (max 15 words) explaining why this matches or why it is rejected
 
 Posts JSON:

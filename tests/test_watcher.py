@@ -42,11 +42,11 @@ class TestHelpers(unittest.TestCase):
     def test_format_wib_timestamp(self):
         self.assertEqual(
             watch_threads.format_wib_timestamp("2026-12-28T06:15:00+0000"),
-            "28 Dec 13:15 WIB",
+            "28 Dec 2026, 13:15 WIB",
         )
         self.assertEqual(
             watch_threads.format_wib_timestamp("2026-12-28T06:15:00Z"),
-            "28 Dec 13:15 WIB",
+            "28 Dec 2026, 13:15 WIB",
         )
         self.assertEqual(watch_threads.format_wib_timestamp("bad-ts"), "")
 
@@ -66,7 +66,7 @@ class TestHelpers(unittest.TestCase):
                 "urgency": "urgent",
                 "category": "Hand Bouquet",
                 "area": "PIK",
-                "reason": "Butuh <besok> pagi & cepat",
+                "reason": "English summary that should not be printed",
             },
             {
                 "username": "buyer_1",
@@ -75,18 +75,22 @@ class TestHelpers(unittest.TestCase):
                 "permalink": "https://www.threads.com/@buyer_1/post/123",
             },
         )
-        self.assertIn("🔴 URGENT", msg)
-        self.assertIn("28 Dec 13:15 WIB", msg)
-        self.assertIn("&lt;besok&gt;", msg)
+        self.assertIn("<b>Tag:</b> 🔴 URGENT", msg)
+        self.assertIn("<b>Area:</b> PIK", msg)
+        self.assertIn("<b>Time &amp; Date:</b> 28 Dec 2026, 13:15 WIB", msg)
         self.assertIn("&lt;PIK&gt;", msg)
+        self.assertNotIn("English summary", msg)
         self.assertIn('href="https://www.threads.com/@buyer_1/post/123"', msg)
 
         later_msg = watch_threads.format_alert(
             "Florist Watcher",
-            {"urgency": "unknown", "category": "Workshop", "area": "", "reason": "Future"},
+            {"urgency": "later", "category": "Workshop", "area": "BSD", "reason": "Future"},
             {"text": "Mau ikut workshop bulan depan"},
         )
-        self.assertIn("🔵 LATER", later_msg)
+        self.assertNotIn("Tag:", later_msg)
+        self.assertNotIn("LATER", later_msg)
+        self.assertIn("<b>Area:</b> BSD", later_msg)
+        self.assertIn("Mau ikut workshop bulan depan", later_msg)
 
 
 class TestRunProfileOffline(unittest.TestCase):
@@ -309,8 +313,12 @@ class TestRunProfileOffline(unittest.TestCase):
         mock_search.assert_not_called()
         mock_classify.assert_called_once()
         self.assertEqual(mock_telegram.call_count, 2)
-        self.assertIn("🧪 [TEST] 🔴 URGENT", mock_telegram.call_args_list[0][0][2])
-        self.assertIn("🧪 [TEST] 🔵 LATER", mock_telegram.call_args_list[1][0][2])
+        first_msg = mock_telegram.call_args_list[0][0][2]
+        second_msg = mock_telegram.call_args_list[1][0][2]
+        self.assertIn("<b>🧪 TEST</b>", first_msg)
+        self.assertIn("<b>Tag:</b> 🔴 URGENT", first_msg)
+        self.assertIn("<b>🧪 TEST</b>", second_msg)
+        self.assertNotIn("Tag:", second_msg)
         self.assertFalse((self.state_dir / "florist.json").exists())
 
 

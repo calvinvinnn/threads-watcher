@@ -25,11 +25,6 @@ MAX_SEEN_IDS = 1500
 GEMINI_BATCH_SIZE = 15
 MAX_GEMINI_RETRIES = 2
 
-URGENCY_BADGES = {
-    "urgent": "🔴 URGENT",
-    "later": "🔵 LATER",
-}
-
 GEMINI_RESPONSE_SCHEMA = {
     "type": "ARRAY",
     "items": {
@@ -89,7 +84,7 @@ def format_wib_timestamp(iso_ts: str) -> str:
         if re.search(r"[+-]\d{4}$", normalized):
             normalized = normalized[:-2] + ":" + normalized[-2:]
         dt = datetime.fromisoformat(normalized).astimezone(WIB_TZ)
-        return dt.strftime("%d %b %H:%M WIB")
+        return dt.strftime("%d %b %Y, %H:%M WIB")
     except ValueError:
         return ""
 
@@ -313,38 +308,34 @@ def format_alert(
     is_test: bool = False,
 ) -> str:
     urgency_raw = str(result.get("urgency") or "later").strip().lower()
-    urgency_key = "urgent" if urgency_raw == "urgent" else "later"
-    badge = URGENCY_BADGES[urgency_key]
-    if is_test:
-        badge = f"🧪 [TEST] {badge}"
+    is_urgent = urgency_raw == "urgent"
 
-    category = html.escape(str(result.get("category") or profile_name).strip())
     area = html.escape(str(result.get("area") or "").strip())
-    reason = html.escape(str(result.get("reason") or "Matched rule").strip())
     username = html.escape(str(post.get("username") or "").strip())
     posted_wib = html.escape(format_wib_timestamp(post.get("timestamp", "")))
     text_clean = re.sub(r"\n{3,}", "\n\n", str(post.get("text") or "").strip())[:500]
     permalink_raw = str(post.get("permalink") or "").strip()
 
-    meta_parts = [f"<b>{category}</b>"]
+    lines: list[str] = []
+    if is_test:
+        lines.append("<b>🧪 TEST</b>")
+    if is_urgent:
+        lines.append("<b>Tag:</b> 🔴 URGENT")
     if area:
-        meta_parts.append(area)
-    if username:
-        meta_parts.append(f"@{username}")
+        lines.append(f"<b>Area:</b> {area}")
     if posted_wib:
-        meta_parts.append(posted_wib)
+        lines.append(f"<b>Time &amp; Date:</b> {posted_wib}")
 
-    parts = [
-        f"<b>{badge}</b>",
-        " · ".join(meta_parts),
-        f"<i>{reason}</i>",
-        "",
-        html.escape(text_clean),
-    ]
+    if lines:
+        lines.append("")
+    lines.append("<b>Post:</b>")
+    lines.append(html.escape(text_clean))
+
     if permalink_raw:
         permalink = html.escape(permalink_raw, quote=True)
-        parts.extend(["", f'<a href="{permalink}">Open Threads post →</a>'])
-    return "\n".join(parts)
+        link_label = f"Open post (@{username}) →" if username else "Open post →"
+        lines.extend(["", f'<a href="{permalink}">{link_label}</a>'])
+    return "\n".join(lines)
 
 
 def run_profile(
