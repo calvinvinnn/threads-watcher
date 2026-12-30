@@ -45,7 +45,17 @@ In your GitHub repo (**Settings → Secrets and variables → Actions**):
 
 If `SHEETS_WEBHOOK_URL` is unset, `watch_threads.py` skips Sheet logging cleanly with one info log and continues sending Telegram alerts normally.
 
-## 7. Daily Operator Workflow & Feedback Loop
-- When a Telegram lead arrives, it is already logged in **`Leads`** with status **`New`**.
-- After replying on Threads, update **`status`** (`Contacted` → `Quoted` → `Paid` / `Lost`), optionally enter **`first_reply_at`** (`YYYY-MM-DD HH:MM`) to auto-calculate `reply_latency_mins`, and enter **`order_value_rp`** for paid orders.
-- If Gemini lets a non-buyer slip through, mark **`status = False Positive`**—then anonymize that post and add it to `evals/golden_posts.json` to tighten the prompt and prevent regressions.
+## 7. Enable 1-Tap Telegram Buttons & `/paid` Command (Zero-Scroll CRM)
+Update your existing Apps Script project without changing your Web App URL:
+1. Paste the latest [`Code.gs`](./Code.gs) and click **Save**.
+2. In **Project Settings → Script Properties**, add 3 more properties alongside `WEBHOOK_SECRET`:
+   - `TELEGRAM_BOT_TOKEN` = your florist Telegram bot token
+   - `TELEGRAM_CHAT_ID` = your florist Telegram group chat ID (restricts bot actions to your group)
+   - `WEB_APP_URL` = your deployed Web App URL (`https://script.google.com/macros/s/.../exec`)
+3. Click **Deploy → Manage deployments → Edit (pencil icon) → Version: New version → Deploy** *(keeps the exact same URL—no need to edit GitHub Secrets!)*.
+4. In the Editor, select **`registerTelegramWebhook`** and click **Run** once.
+
+### Daily Team Workflow in Telegram (Never Open Sheets Manually)
+- **Claim a lead:** Tap **`✋ Claim / DM`** on the alert card → button updates to `✅ Claimed by @admin · HH:MM WIB` (prevents duplicate DMs!) and auto-fills `status = Contacted` + `first_reply_at`.
+- **Record a sale 1–2 days later (no scrolling):** Type **`/paid @username 450k`** anywhere in the group (supports `450k`, `450rb`, `1.5jt`, `450.000`, or reply directly to a lead card with `/paid 450k`).
+- **Mark spam / non-buyer:** Tap **`❌ Spam`** → marks `False Positive` in `Leads` so you can feed it back into `evals/golden_posts.json`.

@@ -130,6 +130,16 @@ class TestSheetsClient(unittest.TestCase):
         self.assertIn("<b>Lead ID:</b> <code>th_555</code>", crm_msg)
         self.assertIn('href="https://docs.google.com/spreadsheets/d/abc123"', crm_msg)
 
+    def test_build_lead_reply_markup_buttons(self):
+        markup = watch_threads.build_lead_reply_markup("th_18055123456789")
+        row = markup["inline_keyboard"][0]
+        self.assertEqual(len(row), 3)
+        self.assertEqual(row[0]["callback_data"], "claim:th_18055123456789")
+        self.assertEqual(row[1]["callback_data"], "paid:th_18055123456789")
+        self.assertEqual(row[2]["callback_data"], "spam:th_18055123456789")
+        for btn in row:
+            self.assertLessEqual(len(btn["callback_data"].encode("utf-8")), 64)
+
 
 class TestHealthcheckLogic(unittest.TestCase):
     def test_token_expiry_schedule(self):

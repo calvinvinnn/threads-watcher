@@ -53,17 +53,41 @@ def github_run_url() -> str:
     return ""
 
 
-def send_telegram(token: str, chat_id: str, html_message: str) -> None:
+def build_lead_reply_markup(lead_id: str) -> dict:
+    """Build 1-tap inline CRM buttons for Telegram lead alerts (<=64 byte callback_data)."""
+    short_id = str(lead_id or "").strip()[:48]
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✋ Claim / DM", "callback_data": f"claim:{short_id}"},
+                {"text": "💰 Paid", "callback_data": f"paid:{short_id}"},
+                {"text": "❌ Spam", "callback_data": f"spam:{short_id}"},
+            ]
+        ]
+    }
+
+
+def send_telegram(
+    token: str,
+    chat_id: str,
+    html_message: str,
+    *,
+    reply_markup: dict | None = None,
+) -> None:
     url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
+    body_payload: dict = {
+        "chat_id": chat_id,
+        "text": html_message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": False,
+    }
+    if reply_markup:
+        body_payload["reply_markup"] = reply_markup
+
     status, body = http_request(
         "POST",
         url,
-        json_body={
-            "chat_id": chat_id,
-            "text": html_message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False,
-        },
+        json_body=body_payload,
         timeout=20,
     )
     if status < 200 or status >= 300:
@@ -518,8 +542,13 @@ def run_profile(
                         print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                         alerts_sent += 1
                     else:
+                        lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
+                        markup = build_lead_reply_markup(lead_id) if sheets_webhook_url else None
                         try:
-                            send_telegram(tg_token, tg_chat_id, alert_html)
+                            if markup:
+                                send_telegram(tg_token, tg_chat_id, alert_html, reply_markup=markup)
+                            else:
+                                send_telegram(tg_token, tg_chat_id, alert_html)
                             alerts_sent += 1
                             time.sleep(0.3)
                         except Exception as exc:
@@ -621,8 +650,15 @@ def run_profile(
                             print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                             alerts_sent += 1
                         else:
+                            lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
+                            markup = build_lead_reply_markup(lead_id) if sheets_webhook_url else None
                             try:
-                                send_telegram(tg_token, tg_chat_id, alert_html)
+                                if markup:
+                                    send_telegram(
+                                        tg_token, tg_chat_id, alert_html, reply_markup=markup
+                                    )
+                                else:
+                                    send_telegram(tg_token, tg_chat_id, alert_html)
                                 alerts_sent += 1
                                 time.sleep(0.3)
                             except Exception as exc:

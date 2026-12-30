@@ -1,12 +1,15 @@
 /**
- * Threads Lead Watcher — Google Sheets Mini-CRM Web App
+ * Threads Lead Watcher — Google Sheets Mini-CRM & Telegram 1-Tap Webhook
  *
- * Setup:
- *   1. Open a Google Sheet -> Extensions -> Apps Script -> paste this file as Code.gs.
- *   2. Project Settings -> Script Properties -> add key `WEBHOOK_SECRET` with a strong random string.
- *   3. Run `setupSheet()` once from the editor (or via the "Threads CRM" menu in the Sheet).
- *   4. Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone.
- *   5. Save the Web App URL as `SHEETS_WEBHOOK_URL` and secret as `SHEETS_WEBHOOK_SECRET` in GitHub Secrets.
+ * Script Properties (Project Settings -> Script Properties):
+ *   - WEBHOOK_SECRET     : strong random string (matches GitHub Secret SHEETS_WEBHOOK_SECRET)
+ *   - TELEGRAM_BOT_TOKEN : florist Telegram bot token (for 1-tap buttons & /paid command)
+ *   - TELEGRAM_CHAT_ID   : florist Telegram group chat ID (restricts bot actions to your group)
+ *   - WEB_APP_URL        : your deployed Web App URL (used once by registerTelegramWebhook())
+ *
+ * Updating an existing deployment:
+ *   Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy
+ *   (keeps the exact same Web App URL so you don't need to edit GitHub Secrets!)
  */
 
 const LEADS_SHEET = 'Leads';
@@ -51,7 +54,39 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Threads CRM')
     .addItem('Setup / Repair Tabs & Formulas', 'setupSheet')
+    .addItem('Register Telegram Webhook', 'registerTelegramWebhook')
     .addToUi();
+}
+
+/**
+ * One-time helper: connects Telegram buttons & /paid commands to this Web App.
+ * Requires Script Properties: WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, WEB_APP_URL.
+ */
+function registerTelegramWebhook() {
+  const props = PropertiesService.getScriptProperties();
+  const secret = (props.getProperty('WEBHOOK_SECRET') || '').trim();
+  const botToken = (props.getProperty('TELEGRAM_BOT_TOKEN') || '').trim();
+  const webAppUrl = (props.getProperty('WEB_APP_URL') || '').trim();
+
+  if (!secret || !botToken || !webAppUrl) {
+    throw new Error('Set WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, and WEB_APP_URL in Script Properties first.');
+  }
+
+  const webhookUrl = `${webAppUrl}?tg_secret=${encodeURIComponent(secret)}`;
+  const res = tgApi_(botToken, 'setWebhook', {
+    url: webhookUrl,
+    allowed_updates: ['message', 'callback_query'],
+  });
+  Logger.log('setWebhook response: ' + JSON.stringify(res));
+
+  // Register /paid autocomplete in Telegram slash command menu
+  const cmdRes = tgApi_(botToken, 'setMyCommands', {
+    commands: [
+      { command: 'paid', description: 'Catat closing: /paid @username 450k (atau reply card: /paid 450k)' },
+    ],
+  });
+  Logger.log('setMyCommands response: ' + JSON.stringify(cmdRes));
+  return res;
 }
 
 /**
@@ -60,42 +95,31 @@ function onOpen() {
 function setupSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
-  // 1. Leads tab
   let leads = ss.getSheetByName(LEADS_SHEET);
   if (!leads) {
     leads = ss.insertSheet(LEADS_SHEET);
   }
-  if (leads.getLastRow() === 0) {
-    leads.getRange(1, 1, 1, LEADS_HEADERS.length).setValues([LEADS_HEADERS]);
-  } else {
-    // Ensure header row stays aligned without touching row 2+
-    leads.getRange(1, 1, 1, LEADS_HEADERS.length).setValues([LEADS_HEADERS]);
-  }
+  leads.getRange(1, 1, 1, LEADS_HEADERS.length).setValues([LEADS_HEADERS]);
   leads.setFrozenRows(1);
   leads.getRange(1, 1, 1, LEADS_HEADERS.length)
     .setFontWeight('bold')
     .setBackground('#f3f4f6');
 
-  // Status dropdown validation on column K (rows 2..1000)
   const statusRule = SpreadsheetApp.newDataValidation()
     .requireValueInList(STATUS_OPTIONS, true)
     .setAllowInvalid(false)
     .build();
   leads.getRange(2, 11, 999, 1).setDataValidation(statusRule);
-
-  // Number formatting: confidence (col I), reply_latency_mins (col M), order_value_rp (col N)
   leads.getRange(2, 9, 999, 1).setNumberFormat('0.00');
   leads.getRange(2, 13, 999, 1).setNumberFormat('0.0');
   leads.getRange(2, 14, 999, 1).setNumberFormat('"Rp "#,##0');
 
-  // 2. Attribution tab (formulas only; safe to rebuild)
   let attr = ss.getSheetByName(ATTRIBUTION_SHEET);
   if (!attr) {
     attr = ss.insertSheet(ATTRIBUTION_SHEET);
   }
   buildAttributionTab_(attr);
 
-  // 3. SystemHealth tab
   let health = ss.getSheetByName(HEALTH_SHEET);
   if (!health) {
     health = ss.insertSheet(HEALTH_SHEET);
@@ -111,7 +135,6 @@ function buildAttributionTab_(sheet) {
   sheet.clearContents();
   sheet.setFrozenRows(2);
 
-  // Primary KPI table: Attribution by keyword_source (Rows 1..22)
   sheet.getRange('A1').setValue('Lead-to-Sale Attribution by Keyword Source').setFontWeight('bold');
   const kwHeaders = [
     'Keyword Source',
@@ -139,7 +162,6 @@ function buildAttributionTab_(sheet) {
     sheet.getRange(row, 8).setFormula(`=IF(A${row}="","",IFERROR(COUNTIFS(Leads!$E$2:$E,A${row},Leads!$K$2:$K,"False Positive")/B${row},0))`);
   }
 
-  // Totals row (Row 23)
   sheet.getRange('A23').setValue('TOTAL').setFontWeight('bold');
   sheet.getRange('B23').setFormula('=SUM(B3:B22)').setFontWeight('bold');
   sheet.getRange('C23').setFormula('=SUM(C3:C22)').setFontWeight('bold');
@@ -149,7 +171,6 @@ function buildAttributionTab_(sheet) {
   sheet.getRange('G23').setFormula('=IFERROR(F23/D23,0)').setFontWeight('bold');
   sheet.getRange('H23').setFormula('=IFERROR(COUNTIF(Leads!$K$2:$K,"False Positive")/B23,0)').setFontWeight('bold');
 
-  // Secondary summary 1: By Area Detected (Rows 26..40)
   sheet.getRange('A25').setValue('Summary by Area Detected').setFontWeight('bold');
   const areaHeaders = ['Area Detected', 'Total Leads', 'Urgent Leads', 'Paid Orders', 'Conversion Rate %', 'Total Revenue (Rp)'];
   sheet.getRange(26, 1, 1, areaHeaders.length).setValues([areaHeaders])
@@ -164,7 +185,6 @@ function buildAttributionTab_(sheet) {
     sheet.getRange(row, 6).setFormula(`=IF(A${row}="","",SUMIFS(Leads!$N$2:$N,Leads!$G$2:$G,A${row},Leads!$K$2:$K,"Paid"))`);
   }
 
-  // Secondary summary 2: By Category (Rows 43..52)
   sheet.getRange('A42').setValue('Summary by Category').setFontWeight('bold');
   const catHeaders = ['Category', 'Total Leads', 'Urgent Leads', 'Paid Orders', 'Conversion Rate %', 'Total Revenue (Rp)'];
   sheet.getRange(43, 1, 1, catHeaders.length).setValues([catHeaders])
@@ -179,7 +199,6 @@ function buildAttributionTab_(sheet) {
     sheet.getRange(row, 6).setFormula(`=IF(A${row}="","",SUMIFS(Leads!$N$2:$N,Leads!$F$2:$F,A${row},Leads!$K$2:$K,"Paid"))`);
   }
 
-  // Formatting
   sheet.getRange('E3:E23').setNumberFormat('0.0%');
   sheet.getRange('H3:H23').setNumberFormat('0.0%');
   sheet.getRange('F3:G23').setNumberFormat('"Rp "#,##0');
@@ -195,20 +214,335 @@ function jsonResponse_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function nowWibFull_() {
+  return Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm');
+}
+
+function nowWibClock_() {
+  return Utilities.formatDate(new Date(), 'Asia/Jakarta', 'HH:mm');
+}
+
+function tgApi_(botToken, method, payload) {
+  const url = `https://api.telegram.org/bot${botToken}/${method}`;
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+  try {
+    return JSON.parse(resp.getContentText() || '{}');
+  } catch (err) {
+    return { ok: false, raw: resp.getContentText() };
+  }
+}
+
+function actorLabel_(userObj) {
+  if (!userObj) return 'admin';
+  if (userObj.username) return '@' + userObj.username;
+  return String(userObj.first_name || 'admin').trim();
+}
+
+function appendNote_(existing, addition) {
+  const cleanOld = String(existing || '').trim();
+  return cleanOld ? `${cleanOld} | ${addition}` : addition;
+}
+
 /**
- * Authenticated idempotent POST endpoint for Leads and SystemHealth events.
+ * Parses Indonesian Rupiah shorthand: "450k", "450rb", "1.5jt", "1,5jt", "450.000", "Rp 450000".
+ */
+function parseRupiah_(rawText) {
+  const s = String(rawText || '')
+    .toLowerCase()
+    .replace(/rp\.?/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!s) return null;
+
+  const jtMatch = s.match(/^(\d+(?:[.,]\d+)?)(?:jt|juta|m)$/);
+  if (jtMatch) {
+    const val = parseFloat(jtMatch[1].replace(',', '.'));
+    return isNaN(val) || val <= 0 ? null : Math.round(val * 1000000);
+  }
+
+  const kMatch = s.match(/^(\d+(?:[.,]\d+)?)(?:k|rb|ribu)$/);
+  if (kMatch) {
+    const val = parseFloat(kMatch[1].replace(',', '.'));
+    return isNaN(val) || val <= 0 ? null : Math.round(val * 1000);
+  }
+
+  // Plain integer with optional thousand separators (e.g. 450.000 or 450,000 or 450000)
+  const digits = s.replace(/[.,]/g, '');
+  if (/^\d+$/.test(digits)) {
+    const val = parseInt(digits, 10);
+    return val > 0 ? val : null;
+  }
+  return null;
+}
+
+function formatRupiah_(amount) {
+  return 'Rp ' + Number(amount).toLocaleString('en-US');
+}
+
+function findLeadRowIndex_(leadsSheet, target) {
+  const clean = String(target || '').trim().replace(/^@/, '').toLowerCase();
+  if (!clean) return -1;
+  const lastRow = leadsSheet.getLastRow();
+  if (lastRow < 2) return -1;
+
+  // Read columns A (lead_id), C (post_url), O (notes) and search newest -> oldest
+  const values = leadsSheet.getRange(2, 1, lastRow - 1, 15).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    const leadId = String(values[i][0] || '').trim().toLowerCase();
+    const postUrl = String(values[i][2] || '').trim().toLowerCase();
+    const notes = String(values[i][14] || '').trim().toLowerCase();
+    if (leadId === clean || leadId === 'th_' + clean) {
+      return i + 2;
+    }
+    if (postUrl.indexOf('/@' + clean + '/') !== -1 || postUrl.endsWith('/@' + clean)) {
+      return i + 2;
+    }
+    if (notes.indexOf('@' + clean) !== -1) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
+function extractTargetFromReply_(replyMsg) {
+  if (!replyMsg) return '';
+  const text = String(replyMsg.text || replyMsg.caption || '');
+  const idMatch = text.match(/\b(th_[A-Za-z0-9_.-]+)\b/);
+  if (idMatch) return idMatch[1];
+  const userMatch = text.match(/@([A-Za-z0-9_.]+)/);
+  if (userMatch) return userMatch[1];
+  return '';
+}
+
+function handleTelegramUpdate_(update, props) {
+  const botToken = (props.getProperty('TELEGRAM_BOT_TOKEN') || '').trim();
+  const allowedChatId = (props.getProperty('TELEGRAM_CHAT_ID') || '').trim();
+  if (!botToken) {
+    return jsonResponse_({ ok: false, error: 'TELEGRAM_BOT_TOKEN not configured' });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let leads = ss.getSheetByName(LEADS_SHEET);
+  if (!leads) {
+    setupSheet();
+    leads = ss.getSheetByName(LEADS_SHEET);
+  }
+
+  // 1. Inline button taps (✋ Claim / DM, 💰 Paid, ❌ Lost, ❌ Spam)
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const msg = cq.message || {};
+    const chatId = String((msg.chat && msg.chat.id) || '');
+    if (allowedChatId && chatId !== allowedChatId) {
+      return jsonResponse_({ ok: true, ignored: 'chat_mismatch' });
+    }
+
+    const data = String(cq.data || '');
+    const colonIdx = data.indexOf(':');
+    const action = colonIdx >= 0 ? data.slice(0, colonIdx) : data;
+    const leadId = colonIdx >= 0 ? data.slice(colonIdx + 1) : '';
+    const actor = actorLabel_(cq.from);
+    const clock = nowWibClock_();
+
+    if (action === 'noop') {
+      tgApi_(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Sudah tercatat 👍' });
+      return jsonResponse_({ ok: true });
+    }
+
+    if (action === 'paid') {
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'Reply pesan ini dgn /paid 450k atau ketik /paid @user 450k',
+      });
+      tgApi_(botToken, 'sendMessage', {
+        chat_id: chatId,
+        reply_to_message_id: msg.message_id,
+        parse_mode: 'HTML',
+        text:
+          `💰 <b>Catat closing:</b> reply pesan lead dengan <code>/paid 450k</code> ` +
+          `atau ketik <code>/paid @username 450k</code> (bisa <code>450rb</code>, <code>1.5jt</code>, dll.)`,
+      });
+      return jsonResponse_({ ok: true });
+    }
+
+    const rowIdx = findLeadRowIndex_(leads, leadId);
+    if (action === 'claim') {
+      if (rowIdx !== -1) {
+        leads.getRange(rowIdx, 11).setValue('Contacted');
+        if (!leads.getRange(rowIdx, 12).getValue()) {
+          leads.getRange(rowIdx, 12).setValue(nowWibFull_());
+        }
+        const curNotes = leads.getRange(rowIdx, 15).getValue();
+        leads.getRange(rowIdx, 15).setValue(appendNote_(curNotes, `Claimed by ${actor} (${clock} WIB)`));
+      }
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: rowIdx !== -1 ? `✅ Claimed by ${actor}` : `✅ Claimed by ${actor} (test/not in sheet)`,
+      });
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `✅ Claimed by ${actor} · ${clock} WIB`, callback_data: `noop:${leadId}` }],
+            [
+              { text: '💰 Paid', callback_data: `paid:${leadId}` },
+              { text: '❌ Lost', callback_data: `lost:${leadId}` },
+              { text: '❌ Spam', callback_data: `spam:${leadId}` },
+            ],
+          ],
+        },
+      });
+      return jsonResponse_({ ok: true, action: 'claim', lead_id: leadId });
+    }
+
+    if (action === 'spam' || action === 'lost') {
+      const newStatus = action === 'spam' ? 'False Positive' : 'Lost';
+      const badge = action === 'spam' ? `❌ False Positive · ${actor}` : `❌ Lost · ${actor}`;
+      if (rowIdx !== -1) {
+        leads.getRange(rowIdx, 11).setValue(newStatus);
+        const curNotes = leads.getRange(rowIdx, 15).getValue();
+        leads.getRange(rowIdx, 15).setValue(appendNote_(curNotes, `${newStatus} by ${actor} (${clock} WIB)`));
+      }
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `Marked ${newStatus}`,
+      });
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reply_markup: {
+          inline_keyboard: [[{ text: badge, callback_data: `noop:${leadId}` }]],
+        },
+      });
+      return jsonResponse_({ ok: true, action: action, lead_id: leadId });
+    }
+
+    tgApi_(botToken, 'answerCallbackQuery', { callback_query_id: cq.id });
+    return jsonResponse_({ ok: true });
+  }
+
+  // 2. Slash command: /paid @username 450k  OR  (replying to a lead card) /paid 450k
+  if (update.message && update.message.text) {
+    const msg = update.message;
+    const chatId = String((msg.chat && msg.chat.id) || '');
+    if (allowedChatId && chatId !== allowedChatId) {
+      return jsonResponse_({ ok: true, ignored: 'chat_mismatch' });
+    }
+
+    const text = String(msg.text || '').trim();
+    const cmdMatch = text.match(/^\/paid(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/i);
+    if (!cmdMatch) {
+      return jsonResponse_({ ok: true, ignored: 'not_paid_cmd' });
+    }
+
+    const argStr = String(cmdMatch[1] || '').trim();
+    const tokens = argStr ? argStr.split(/\s+/) : [];
+    const actor = actorLabel_(msg.from);
+
+    let target = '';
+    let amountRaw = '';
+
+    if (tokens.length === 1 && msg.reply_to_message) {
+      target = extractTargetFromReply_(msg.reply_to_message);
+      amountRaw = tokens[0];
+    } else if (tokens.length >= 2) {
+      target = tokens[0];
+      amountRaw = tokens.slice(1).join('');
+    } else {
+      tgApi_(botToken, 'sendMessage', {
+        chat_id: chatId,
+        reply_to_message_id: msg.message_id,
+        parse_mode: 'HTML',
+        text:
+          'Format: <code>/paid @username 450k</code> (tanpa scroll)\n' +
+          'Atau reply pesan lead lalu ketik <code>/paid 450k</code>.',
+      });
+      return jsonResponse_({ ok: true });
+    }
+
+    const amount = parseRupiah_(amountRaw);
+    if (!amount) {
+      tgApi_(botToken, 'sendMessage', {
+        chat_id: chatId,
+        reply_to_message_id: msg.message_id,
+        parse_mode: 'HTML',
+        text: `⚠️ Nominal <code>${amountRaw}</code> tidak terbaca. Contoh: <code>450k</code>, <code>450rb</code>, <code>1.5jt</code>, atau <code>450000</code>.`,
+      });
+      return jsonResponse_({ ok: true });
+    }
+
+    const rowIdx = findLeadRowIndex_(leads, target);
+    if (rowIdx === -1) {
+      tgApi_(botToken, 'sendMessage', {
+        chat_id: chatId,
+        reply_to_message_id: msg.message_id,
+        parse_mode: 'HTML',
+        text: `⚠️ Lead <code>${target}</code> belum ketemu di tab Leads. Cek username-nya atau gunakan Lead ID (misal <code>/paid th_12345 450k</code>).`,
+      });
+      return jsonResponse_({ ok: true });
+    }
+
+    const matchedLeadId = String(leads.getRange(rowIdx, 1).getValue() || '');
+    leads.getRange(rowIdx, 11).setValue('Paid');
+    if (!leads.getRange(rowIdx, 12).getValue()) {
+      leads.getRange(rowIdx, 12).setValue(nowWibFull_());
+    }
+    leads.getRange(rowIdx, 14).setValue(amount);
+    const curNotes = leads.getRange(rowIdx, 15).getValue();
+    leads.getRange(rowIdx, 15).setValue(
+      appendNote_(curNotes, `Paid ${formatRupiah_(amount)} by ${actor} (${nowWibClock_()} WIB)`)
+    );
+
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      parse_mode: 'HTML',
+      text:
+        `💰 <b>Recorded Paid!</b>\n` +
+        `Lead: <code>${matchedLeadId}</code> (${target})\n` +
+        `Nominal: <b>${formatRupiah_(amount)}</b>\n` +
+        `By: ${actor}`,
+    });
+    return jsonResponse_({ ok: true, status: 'paid_recorded', lead_id: matchedLeadId, amount: amount });
+  }
+
+  return jsonResponse_({ ok: true });
+}
+
+/**
+ * Authenticated POST endpoint for:
+ *   1. Telegram Bot webhook (when ?tg_secret=... query param is present)
+ *   2. GitHub Actions watcher & healthcheck (when JSON body contains secret)
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    const expectedSecret = PropertiesService.getScriptProperties().getProperty('WEBHOOK_SECRET') || '';
+    const props = PropertiesService.getScriptProperties();
+    const expectedSecret = (props.getProperty('WEBHOOK_SECRET') || '').trim();
     if (!expectedSecret) {
       return jsonResponse_({ ok: false, error: 'WEBHOOK_SECRET not configured in Script Properties' });
     }
 
     const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     const payload = JSON.parse(raw);
+
+    // Branch A: Telegram Bot Webhook (?tg_secret=...)
+    const tgSecret = (e && e.parameter && e.parameter.tg_secret) ? String(e.parameter.tg_secret).trim() : '';
+    if (tgSecret) {
+      if (tgSecret !== expectedSecret) {
+        return jsonResponse_({ ok: false, error: 'Unauthorized' });
+      }
+      return handleTelegramUpdate_(payload, props);
+    }
+
+    // Branch B: GitHub Actions Watcher / Healthcheck POST
     if (!payload.secret || payload.secret !== expectedSecret) {
       return jsonResponse_({ ok: false, error: 'Unauthorized' });
     }
@@ -231,7 +565,6 @@ function doPost(e) {
       return jsonResponse_({ ok: true, status: 'logged' });
     }
 
-    // Default: lead row insert with deterministic lead_id deduplication
     const leadId = String(payload.lead_id || '').trim();
     if (!leadId) {
       return jsonResponse_({ ok: false, error: 'Missing lead_id' });
@@ -267,9 +600,9 @@ function doPost(e) {
       payload.confidence === undefined || payload.confidence === null ? '' : payload.confidence,
       payload.reason || '',
       payload.status || 'New',
-      '',              // first_reply_at (manual timestamp)
-      latencyFormula,  // reply_latency_mins (auto formula)
-      '',              // order_value_rp (manual numeric input)
+      '',              // first_reply_at
+      latencyFormula,  // reply_latency_mins
+      '',              // order_value_rp
       '',              // notes
     ];
     leads.getRange(nextRow, 1, 1, rowValues.length).setValues([rowValues]);
