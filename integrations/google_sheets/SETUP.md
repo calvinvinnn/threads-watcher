@@ -59,9 +59,9 @@ Update your existing Apps Script project without changing your Web App URL:
 
 ### Daily Team Workflow in Telegram (Never Open Sheets Manually)
 - **Claim a lead:** Tap **`Claim`** on the alert card → button updates to `Claimed by @admin · HH:MM WIB` (prevents duplicate DMs!) and auto-fills `status = Contacted` + `first_reply_at`.
-- **Record a sale via Bukti Transfer photo (auto-OCR):**
+- **Record a sale via Bukti Transfer photo (auto-OCR + visual suspicion check):**
   - Reply to a lead card (or the `Paid` prompt) with a screenshot of the bank/QRIS/e-wallet transfer receipt — OR send the receipt photo directly anywhere in the group with caption **`/paid @username`** (or just `@username`).
-  - Gemini Vision extracts the Rupiah transfer amount + bank/method, marks the lead `Paid`, updates `order_value_rp`, updates the card button to `Paid · Rp X · @actor`, and confirms in chat.
+  - Gemini Vision extracts the Rupiah transfer amount + bank/method and checks for obvious visual tampering or `PENDING`/`FAILED` status. Clean receipts log `Paid` immediately; flagged receipts pause with a **`Confirm Paid (Sudah Cek Mutasi)`** button so your team verifies bank mutation first.
 - **Record a sale by typing the amount:** Tap **`Paid`** → Telegram automatically opens your keyboard in Reply mode → type just the amount (e.g. `450k`, `1.5jt`, `450000`) → updates `Leads`, updates the card button, and auto-deletes the temporary prompt!
 - **Record a sale 1–2 days later (no scrolling):** Type **`/paid @username 450k`** anywhere at the bottom of the group.
 - **Mark spam / non-buyer (Auto-Learning Feedback Loop):** Tap **`❌`** → marks `False Positive` in `Leads`. Periodically run **GitHub Actions → Sync False Positives to Eval** to export those rows, scrub PII (`@handles`, phone numbers, emails, URLs), and open a PR updating `evals/golden_posts.json`.

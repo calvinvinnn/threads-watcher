@@ -386,6 +386,72 @@ function handleTelegramUpdate_(update, props) {
       return jsonResponse_({ ok: true, action: 'paid_prompt', lead_id: leadId });
     }
 
+    if (action === 'confirm_paid') {
+      const cacheKey = 'confirm_paid_' + leadId;
+      const cachedRaw = CacheService.getScriptCache().get(cacheKey);
+      if (!cachedRaw) {
+        tgApi_(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'Konfirmasi sudah kadaluarsa. Gunakan /paid @username 450k.',
+        });
+        return jsonResponse_({ ok: true, action: 'confirm_paid_expired' });
+      }
+      CacheService.getScriptCache().remove(cacheKey);
+      const pending = JSON.parse(cachedRaw);
+      const confirmRowIdx = findLeadRowIndex_(leads, pending.leadId);
+      if (confirmRowIdx === -1) {
+        tgApi_(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'Lead tidak ditemukan di tab Leads.',
+        });
+        return jsonResponse_({ ok: true, action: 'confirm_paid_not_found' });
+      }
+      const matchedLeadId = recordPaidFromReceipt_(
+        leads,
+        confirmRowIdx,
+        pending.amount,
+        pending.methodLabel,
+        pending.txTime,
+        actor,
+        true,
+        botToken,
+        chatId,
+        pending.cardMsgId
+      );
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `Paid ${formatRupiah_(pending.amount)} tercatat!`,
+      });
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `Confirmed Paid · ${formatRupiah_(pending.amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
+          ],
+        },
+      });
+      return jsonResponse_({ ok: true, action: 'confirm_paid', lead_id: matchedLeadId, amount: pending.amount });
+    }
+
+    if (action === 'cancel_paid') {
+      CacheService.getScriptCache().remove('confirm_paid_' + leadId);
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'Dibatalkan — Sheet tidak diubah.',
+      });
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `Dibatalkan · ${actor}`, callback_data: `noop:cancelled` }],
+          ],
+        },
+      });
+      return jsonResponse_({ ok: true, action: 'cancel_paid' });
+    }
+
     const rowIdx = findLeadRowIndex_(leads, leadId);
     if (action === 'claim') {
       if (rowIdx !== -1) {
@@ -613,13 +679,17 @@ function extractReceiptWithGemini_(geminiKey, model, base64Image, mimeType) {
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
   const prompt =
-    'You extract Indonesian bank transfer / QRIS / e-wallet payment receipts (BCA, Mandiri, BRI, BNI, Seabank, Jago, GoPay, OVO, Dana, ShopeePay, QRIS).\n' +
+    'You inspect and extract Indonesian bank transfer / QRIS / e-wallet payment receipts (BCA, Mandiri, BRI, BNI, Seabank, Jago, GoPay, OVO, Dana, ShopeePay, QRIS).\n' +
+    'Also perform a strict visual authenticity inspection for obvious tampering or fake edits (font/size/sharpness mismatch on the amount/date/recipient, misaligned digits or labels, painted-over boxes/artifacts around numbers, spelling typos in official bank UI text, inconsistent currency formatting, or Pending/Failed status).\n' +
     'Return strictly JSON matching the schema:\n' +
     '- is_receipt: true ONLY if this image is a payment/transfer proof receipt.\n' +
     '- amount_rp: integer Rupiah amount of the main transfer/payment (ignore separate bank admin fees like 2500/6500; 0 if unreadable).\n' +
     '- bank_or_method: short label like "BCA", "Mandiri", "QRIS", "GoPay", etc. (empty if unknown).\n' +
     '- sender_name: short sender name if visible (empty if hidden).\n' +
-    '- tx_time: short date/time string from receipt if visible (empty if unavailable).';
+    '- tx_time: short date/time string from receipt if visible (empty if unavailable).\n' +
+    '- tx_status: one of "SUCCESS", "PENDING", "FAILED", "UNKNOWN".\n' +
+    '- visual_suspicion: true ONLY if you see concrete signs of editing/tampering or abnormal bank UI (do NOT flag normal JPEG compression or cropped screenshots as suspicious).\n' +
+    '- suspicion_reason: short Indonesian phrase explaining the visual red flag (empty string if visual_suspicion is false).';
 
   const payload = {
     contents: [
@@ -641,8 +711,20 @@ function extractReceiptWithGemini_(geminiKey, model, base64Image, mimeType) {
           bank_or_method: { type: 'STRING' },
           sender_name: { type: 'STRING' },
           tx_time: { type: 'STRING' },
+          tx_status: { type: 'STRING', enum: ['SUCCESS', 'PENDING', 'FAILED', 'UNKNOWN'] },
+          visual_suspicion: { type: 'BOOLEAN' },
+          suspicion_reason: { type: 'STRING' },
         },
-        required: ['is_receipt', 'amount_rp', 'bank_or_method', 'sender_name', 'tx_time'],
+        required: [
+          'is_receipt',
+          'amount_rp',
+          'bank_or_method',
+          'sender_name',
+          'tx_time',
+          'tx_status',
+          'visual_suspicion',
+          'suspicion_reason',
+        ],
       },
     },
   };
@@ -665,6 +747,53 @@ function extractReceiptWithGemini_(geminiKey, model, base64Image, mimeType) {
   const raw = part.text.trim();
   const clean = raw.replace(/^```(?:json)?\s*|\s*```$/gi, '');
   return JSON.parse(clean);
+}
+
+function evaluateReceiptSuspicion_(receipt) {
+  const reasons = [];
+  const status = String((receipt && receipt.tx_status) || 'UNKNOWN').trim().toUpperCase();
+  if (status === 'PENDING') {
+    reasons.push('Status transaksi masih PENDING / Diproses');
+  } else if (status === 'FAILED') {
+    reasons.push('Status transaksi GAGAL / FAILED');
+  }
+  if (receipt && receipt.visual_suspicion === true) {
+    const detail = String(receipt.suspicion_reason || '').trim();
+    reasons.push(detail || 'Terdeteksi keanehan visual (font/alignment/editan)');
+  }
+  return {
+    suspicious: reasons.length > 0,
+    reason: reasons.join('; '),
+  };
+}
+
+function recordPaidFromReceipt_(leads, rowIdx, amount, methodLabel, txTime, actor, manualConfirmed, botToken, chatId, cardMsgId) {
+  const matchedLeadId = String(leads.getRange(rowIdx, 1).getValue() || '');
+  const noteBits = [`Paid ${formatRupiah_(amount)} via ${methodLabel}`];
+  if (txTime) noteBits.push(String(txTime).trim());
+  if (manualConfirmed) noteBits.push('mutasi confirmed');
+  noteBits.push(`by ${actor} (${nowWibClock_()} WIB)`);
+
+  leads.getRange(rowIdx, 11).setValue('Paid');
+  if (!leads.getRange(rowIdx, 12).getValue()) {
+    leads.getRange(rowIdx, 12).setValue(nowWibFull_());
+  }
+  leads.getRange(rowIdx, 14).setValue(amount);
+  const curNotes = leads.getRange(rowIdx, 15).getValue();
+  leads.getRange(rowIdx, 15).setValue(appendNote_(curNotes, noteBits.join(' · ')));
+
+  if (cardMsgId) {
+    tgApi_(botToken, 'editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: cardMsgId,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: `Paid · ${formatRupiah_(amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
+        ],
+      },
+    });
+  }
+  return matchedLeadId;
 }
 
 function handleReceiptPhoto_(msg, leads, props, botToken, allowedChatId) {
@@ -782,35 +911,62 @@ function handleReceiptPhoto_(msg, leads, props, botToken, allowedChatId) {
   const actor = actorLabel_(msg.from);
   const matchedLeadId = String(leads.getRange(rowIdx, 1).getValue() || '');
   const methodLabel = String(receipt.bank_or_method || 'Transfer').trim();
-  const noteBits = [`Paid ${formatRupiah_(amount)} via ${methodLabel}`];
-  if (receipt.tx_time) noteBits.push(String(receipt.tx_time).trim());
-  noteBits.push(`by ${actor} (${nowWibClock_()} WIB)`);
+  const txTime = String(receipt.tx_time || '').trim();
 
-  leads.getRange(rowIdx, 11).setValue('Paid');
-  if (!leads.getRange(rowIdx, 12).getValue()) {
-    leads.getRange(rowIdx, 12).setValue(nowWibFull_());
-  }
-  leads.getRange(rowIdx, 14).setValue(amount);
-  const curNotes = leads.getRange(rowIdx, 15).getValue();
-  leads.getRange(rowIdx, 15).setValue(appendNote_(curNotes, noteBits.join(' · ')));
-
-  if (cardMsgId) {
-    tgApi_(botToken, 'editMessageReplyMarkup', {
-      chat_id: chatId,
-      message_id: cardMsgId,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: `Paid · ${formatRupiah_(amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
-        ],
-      },
-    });
-  }
   if (promptMsgIdToDelete) {
     tgApi_(botToken, 'deleteMessage', {
       chat_id: chatId,
       message_id: promptMsgIdToDelete,
     });
   }
+
+  // Visual suspicion gate: hold Sheet update until admin confirms bank mutation
+  const check = evaluateReceiptSuspicion_(receipt);
+  if (check.suspicious) {
+    const token = String(msg.message_id) + '_' + String(Date.now()).slice(-5);
+    CacheService.getScriptCache().put(
+      'confirm_paid_' + token,
+      JSON.stringify({
+        leadId: matchedLeadId,
+        amount: amount,
+        methodLabel: methodLabel,
+        txTime: txTime,
+        cardMsgId: cardMsgId,
+      }),
+      900
+    );
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      parse_mode: 'HTML',
+      text:
+        `⚠️ <b>Indikasi Struk Mencurigakan — Belum Dicatat Paid!</b>\n` +
+        `Lead: <code>${escapeHtml_(matchedLeadId)}</code>\n` +
+        `Terbaca: <b>${formatRupiah_(amount)}</b> (${escapeHtml_(methodLabel)})\n` +
+        `Catatan: <i>${escapeHtml_(check.reason)}</i>\n\n` +
+        `Cek mutasi rekening dulu sebelum konfirmasi.`,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: 'Confirm Paid (Sudah Cek Mutasi)', callback_data: `confirm_paid:${token}` }],
+          [{ text: 'Batal', callback_data: `cancel_paid:${token}` }],
+        ],
+      },
+    });
+    return jsonResponse_({ ok: true, status: 'pending_manual_confirm', lead_id: matchedLeadId, amount: amount });
+  }
+
+  recordPaidFromReceipt_(
+    leads,
+    rowIdx,
+    amount,
+    methodLabel,
+    txTime,
+    actor,
+    false,
+    botToken,
+    chatId,
+    cardMsgId
+  );
 
   tgApi_(botToken, 'sendMessage', {
     chat_id: chatId,
