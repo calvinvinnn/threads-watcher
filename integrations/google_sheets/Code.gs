@@ -386,72 +386,6 @@ function handleTelegramUpdate_(update, props) {
       return jsonResponse_({ ok: true, action: 'paid_prompt', lead_id: leadId });
     }
 
-    if (action === 'confirm_paid') {
-      const cacheKey = 'confirm_paid_' + leadId;
-      const cachedRaw = CacheService.getScriptCache().get(cacheKey);
-      if (!cachedRaw) {
-        tgApi_(botToken, 'answerCallbackQuery', {
-          callback_query_id: cq.id,
-          text: 'Konfirmasi sudah kadaluarsa. Gunakan /paid @username 450k.',
-        });
-        return jsonResponse_({ ok: true, action: 'confirm_paid_expired' });
-      }
-      CacheService.getScriptCache().remove(cacheKey);
-      const pending = JSON.parse(cachedRaw);
-      const confirmRowIdx = findLeadRowIndex_(leads, pending.leadId);
-      if (confirmRowIdx === -1) {
-        tgApi_(botToken, 'answerCallbackQuery', {
-          callback_query_id: cq.id,
-          text: 'Lead tidak ditemukan di tab Leads.',
-        });
-        return jsonResponse_({ ok: true, action: 'confirm_paid_not_found' });
-      }
-      const matchedLeadId = recordPaidFromReceipt_(
-        leads,
-        confirmRowIdx,
-        pending.amount,
-        pending.methodLabel,
-        pending.txTime,
-        actor,
-        true,
-        botToken,
-        chatId,
-        pending.cardMsgId
-      );
-      tgApi_(botToken, 'answerCallbackQuery', {
-        callback_query_id: cq.id,
-        text: `Paid ${formatRupiah_(pending.amount)} tercatat!`,
-      });
-      tgApi_(botToken, 'editMessageReplyMarkup', {
-        chat_id: chatId,
-        message_id: msg.message_id,
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: `Confirmed Paid · ${formatRupiah_(pending.amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
-          ],
-        },
-      });
-      return jsonResponse_({ ok: true, action: 'confirm_paid', lead_id: matchedLeadId, amount: pending.amount });
-    }
-
-    if (action === 'cancel_paid') {
-      CacheService.getScriptCache().remove('confirm_paid_' + leadId);
-      tgApi_(botToken, 'answerCallbackQuery', {
-        callback_query_id: cq.id,
-        text: 'Dibatalkan — Sheet tidak diubah.',
-      });
-      tgApi_(botToken, 'editMessageReplyMarkup', {
-        chat_id: chatId,
-        message_id: msg.message_id,
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: `Dibatalkan · ${actor}`, callback_data: `noop:cancelled` }],
-          ],
-        },
-      });
-      return jsonResponse_({ ok: true, action: 'cancel_paid' });
-    }
-
     const rowIdx = findLeadRowIndex_(leads, leadId);
     if (action === 'claim') {
       if (rowIdx !== -1) {
@@ -767,11 +701,11 @@ function evaluateReceiptSuspicion_(receipt) {
   };
 }
 
-function recordPaidFromReceipt_(leads, rowIdx, amount, methodLabel, txTime, actor, manualConfirmed, botToken, chatId, cardMsgId) {
+function recordPaidFromReceipt_(leads, rowIdx, amount, methodLabel, txTime, actor, suspicionReason, botToken, chatId, cardMsgId) {
   const matchedLeadId = String(leads.getRange(rowIdx, 1).getValue() || '');
   const noteBits = [`Paid ${formatRupiah_(amount)} via ${methodLabel}`];
   if (txTime) noteBits.push(String(txTime).trim());
-  if (manualConfirmed) noteBits.push('mutasi confirmed');
+  if (suspicionReason) noteBits.push(`[⚠️ visual check: ${suspicionReason}]`);
   noteBits.push(`by ${actor} (${nowWibClock_()} WIB)`);
 
   leads.getRange(rowIdx, 11).setValue('Paid');
@@ -920,41 +854,8 @@ function handleReceiptPhoto_(msg, leads, props, botToken, allowedChatId) {
     });
   }
 
-  // Visual suspicion gate: hold Sheet update until admin confirms bank mutation
+  // Background visual suspicion check (non-blocking: always logs Paid immediately)
   const check = evaluateReceiptSuspicion_(receipt);
-  if (check.suspicious) {
-    const token = String(msg.message_id) + '_' + String(Date.now()).slice(-5);
-    CacheService.getScriptCache().put(
-      'confirm_paid_' + token,
-      JSON.stringify({
-        leadId: matchedLeadId,
-        amount: amount,
-        methodLabel: methodLabel,
-        txTime: txTime,
-        cardMsgId: cardMsgId,
-      }),
-      900
-    );
-    tgApi_(botToken, 'sendMessage', {
-      chat_id: chatId,
-      reply_to_message_id: msg.message_id,
-      parse_mode: 'HTML',
-      text:
-        `⚠️ <b>Indikasi Struk Mencurigakan — Belum Dicatat Paid!</b>\n` +
-        `Lead: <code>${escapeHtml_(matchedLeadId)}</code>\n` +
-        `Terbaca: <b>${formatRupiah_(amount)}</b> (${escapeHtml_(methodLabel)})\n` +
-        `Catatan: <i>${escapeHtml_(check.reason)}</i>\n\n` +
-        `Cek mutasi rekening dulu sebelum konfirmasi.`,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: 'Confirm Paid (Sudah Cek Mutasi)', callback_data: `confirm_paid:${token}` }],
-          [{ text: 'Batal', callback_data: `cancel_paid:${token}` }],
-        ],
-      },
-    });
-    return jsonResponse_({ ok: true, status: 'pending_manual_confirm', lead_id: matchedLeadId, amount: amount });
-  }
-
   recordPaidFromReceipt_(
     leads,
     rowIdx,
@@ -962,23 +863,34 @@ function handleReceiptPhoto_(msg, leads, props, botToken, allowedChatId) {
     methodLabel,
     txTime,
     actor,
-    false,
+    check.suspicious ? check.reason : '',
     botToken,
     chatId,
     cardMsgId
   );
 
+  let replyText =
+    `<b>Recorded Paid (Bukti Transfer)!</b>\n` +
+    `Lead: <code>${escapeHtml_(matchedLeadId)}</code>\n` +
+    `Nominal: <b>${formatRupiah_(amount)}</b> (${escapeHtml_(methodLabel)})\n` +
+    `By: ${escapeHtml_(actor)}`;
+  if (check.suspicious) {
+    replyText += `\n\n⚠️ <b>Cek ulang mutasi:</b> <i>${escapeHtml_(check.reason)}</i>`;
+  }
+
   tgApi_(botToken, 'sendMessage', {
     chat_id: chatId,
     reply_to_message_id: msg.message_id,
     parse_mode: 'HTML',
-    text:
-      `<b>Recorded Paid (Bukti Transfer)!</b>\n` +
-      `Lead: <code>${escapeHtml_(matchedLeadId)}</code>\n` +
-      `Nominal: <b>${formatRupiah_(amount)}</b> (${escapeHtml_(methodLabel)})\n` +
-      `By: ${escapeHtml_(actor)}`,
+    text: replyText,
   });
-  return jsonResponse_({ ok: true, status: 'paid_from_receipt', lead_id: matchedLeadId, amount: amount });
+  return jsonResponse_({
+    ok: true,
+    status: 'paid_from_receipt',
+    lead_id: matchedLeadId,
+    amount: amount,
+    suspicious: check.suspicious,
+  });
 }
 
 /**
