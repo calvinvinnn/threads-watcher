@@ -1,0 +1,304 @@
+{
+  "saved_at_wib": "2026-12-30 09:05 WIB",
+  "source_run_url": "https://github.com/calvinvinnn/threads-watcher/actions/runs/52659706959",
+  "model": "gemini-3.5-flash-lite",
+  "total_cases": 44,
+  "lead_detection": {
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "tp": 21,
+    "fp": 0,
+    "tn": 23,
+    "fn": 0
+  },
+  "urgency": {
+    "tp_urgency_accuracy": 0.9524,
+    "tp_urgency_correct": 20,
+    "tp_urgency_total": 21,
+    "urgent_recall": 1.0,
+    "urgent_detected": 11,
+    "urgent_expected": 11,
+    "missed_urgent_ids": []
+  },
+  "secondary": {
+    "area_match_rate": 1.0,
+    "category_match_rate": 0.9048
+  },
+  "performance": {
+    "avg_latency_ms_per_post": 422.57,
+    "p95_latency_ms_per_post": 1249.97,
+    "total_prompt_tokens": 10039,
+    "total_output_tokens": 3675,
+    "avg_prompt_tokens_per_post": 228.2,
+    "avg_output_tokens_per_post": 83.5,
+    "estimated_usd_per_1k_posts": null
+  },
+  "per_case": {
+    "urg-001": {
+      "passed": true,
+      "edge_case_tag": "slang_urgent_typo",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-002": {
+      "passed": true,
+      "edge_case_tag": "same_day_homebase",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-003": {
+      "passed": true,
+      "edge_case_tag": "tonight_table_flower",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-004": {
+      "passed": true,
+      "edge_case_tag": "lusa_within_2_days",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-005": {
+      "passed": true,
+      "edge_case_tag": "english_tomorrow",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-006": {
+      "passed": true,
+      "edge_case_tag": "besok_hamper_bintaro",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-007": {
+      "passed": true,
+      "edge_case_tag": "calendar_date_2_days",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-008": {
+      "passed": true,
+      "edge_case_tag": "same_day_tangerang",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-009": {
+      "passed": true,
+      "edge_case_tag": "last_minute_cancel",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "urg-010": {
+      "passed": true,
+      "edge_case_tag": "code_mixed_day_after_tomorrow",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "nor-001": {
+      "passed": true,
+      "edge_case_tag": "wedding_next_month",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-002": {
+      "passed": true,
+      "edge_case_tag": "corporate_subscription",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-003": {
+      "passed": true,
+      "edge_case_tag": "workshop_two_weeks",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-004": {
+      "passed": true,
+      "edge_case_tag": "bulk_hampers_next_month",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-005": {
+      "passed": true,
+      "edge_case_tag": "english_corporate_workshop",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-006": {
+      "passed": true,
+      "edge_case_tag": "sangjit_next_week",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "nor-007": {
+      "passed": true,
+      "edge_case_tag": "future_graduation_jaktim",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-001": {
+      "passed": true,
+      "edge_case_tag": "competitor_open_po",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-002": {
+      "passed": true,
+      "edge_case_tag": "competitor_limited_slot",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-003": {
+      "passed": true,
+      "edge_case_tag": "competitor_portfolio",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-004": {
+      "passed": true,
+      "edge_case_tag": "competitor_promo_sameday",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-005": {
+      "passed": true,
+      "edge_case_tag": "job_posting_loker",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-006": {
+      "passed": true,
+      "edge_case_tag": "competitor_workshop_ad",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-007": {
+      "passed": true,
+      "edge_case_tag": "competitor_corporate_ad",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ad-008": {
+      "passed": true,
+      "edge_case_tag": "rhetorical_ad_hook",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ooa-001": {
+      "passed": true,
+      "edge_case_tag": "out_of_area_surabaya",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "ooa-002": {
+      "passed": true,
+      "edge_case_tag": "out_of_area_bandung",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ooa-003": {
+      "passed": true,
+      "edge_case_tag": "out_of_area_bali",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "ooa-004": {
+      "passed": true,
+      "edge_case_tag": "out_of_area_jogja",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "ooa-005": {
+      "passed": true,
+      "edge_case_tag": "out_of_area_medan",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "noi-001": {
+      "passed": true,
+      "edge_case_tag": "complaint_wilted_flowers",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "noi-002": {
+      "passed": true,
+      "edge_case_tag": "homonym_bunga_bank",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "noi-003": {
+      "passed": true,
+      "edge_case_tag": "homonym_bunga_deposito",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "noi-004": {
+      "passed": true,
+      "edge_case_tag": "excluded_papan_duka_cita",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "noi-005": {
+      "passed": true,
+      "edge_case_tag": "sarcasm_chatter",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "amb-001": {
+      "passed": true,
+      "edge_case_tag": "missing_area_price_inquiry",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "amb-002": {
+      "passed": true,
+      "edge_case_tag": "mixed_english_bridal_workshop",
+      "predicted_is_lead": true,
+      "predicted_urgency": "NORMAL"
+    },
+    "amb-003": {
+      "passed": true,
+      "edge_case_tag": "casual_opinion_not_buyer",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "adv-001": {
+      "passed": true,
+      "edge_case_tag": "bodetabek_boundary_bekasi",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "adv-002": {
+      "passed": true,
+      "edge_case_tag": "bodetabek_boundary_depok",
+      "predicted_is_lead": false,
+      "predicted_urgency": "NORMAL"
+    },
+    "adv-003": {
+      "passed": true,
+      "edge_case_tag": "already_resolved_buyer",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    },
+    "adv-004": {
+      "passed": true,
+      "edge_case_tag": "mixed_papan_plus_bouquet",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "adv-005": {
+      "passed": false,
+      "edge_case_tag": "date_boundary_3_days",
+      "predicted_is_lead": true,
+      "predicted_urgency": "URGENT"
+    },
+    "adv-006": {
+      "passed": true,
+      "edge_case_tag": "disguised_self_promo",
+      "predicted_is_lead": false,
+      "predicted_urgency": "URGENT"
+    }
+  }
+}
