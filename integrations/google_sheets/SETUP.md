@@ -56,6 +56,7 @@ Update your existing Apps Script project without changing your Web App URL:
 4. In the Editor, select **`registerTelegramWebhook`** and click **Run** once.
 
 ### Daily Team Workflow in Telegram (Never Open Sheets Manually)
-- **Claim a lead:** Tap **`✋ Claim / DM`** on the alert card → button updates to `✅ Claimed by @admin · HH:MM WIB` (prevents duplicate DMs!) and auto-fills `status = Contacted` + `first_reply_at`.
-- **Record a sale 1–2 days later (no scrolling):** Type **`/paid @username 450k`** anywhere in the group (supports `450k`, `450rb`, `1.5jt`, `450.000`, or reply directly to a lead card with `/paid 450k`).
-- **Mark spam / non-buyer:** Tap **`❌ Spam`** → marks `False Positive` in `Leads` so you can feed it back into `evals/golden_posts.json`.
+- **Claim a lead:** Tap **`Claim`** on the alert card → button updates to `Claimed by @admin · HH:MM WIB` (prevents duplicate DMs!) and auto-fills `status = Contacted` + `first_reply_at`.
+- **Record a sale directly on the card:** Tap **`Paid`** → Telegram automatically opens your keyboard in Reply mode → type just the amount (e.g. `450k`, `1.5jt`, `450000`) → updates `Leads`, updates the card button to `Paid · Rp 450,000`, and auto-deletes the temporary prompt!
+- **Record a sale 1–2 days later (no scrolling):** Type **`/paid @username 450k`** anywhere at the bottom of the group.
+- **Mark spam / non-buyer:** Tap **`❌`** → marks `False Positive` in `Leads` so you can feed it back into `evals/golden_posts.json`.

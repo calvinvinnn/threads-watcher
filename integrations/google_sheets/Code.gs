@@ -355,19 +355,31 @@ function handleTelegramUpdate_(update, props) {
     }
 
     if (action === 'paid') {
-      tgApi_(botToken, 'answerCallbackQuery', {
-        callback_query_id: cq.id,
-        text: 'Reply pesan ini dgn /paid 450k atau ketik /paid @user 450k',
-      });
-      tgApi_(botToken, 'sendMessage', {
+      const cardTarget = extractTargetFromReply_(msg);
+      const userHint = cardTarget && !cardTarget.startsWith('th_') ? ` (@${cardTarget})` : '';
+      const promptRes = tgApi_(botToken, 'sendMessage', {
         chat_id: chatId,
         reply_to_message_id: msg.message_id,
         parse_mode: 'HTML',
-        text:
-          `💰 <b>Catat closing:</b> reply pesan lead dengan <code>/paid 450k</code> ` +
-          `atau ketik <code>/paid @username 450k</code> (bisa <code>450rb</code>, <code>1.5jt</code>, dll.)`,
+        text: `${actor} Nominal closing untuk <code>${leadId}</code>${userHint}?`,
+        reply_markup: {
+          force_reply: true,
+          selective: true,
+          input_field_placeholder: 'Contoh: 450k atau 1.5jt',
+        },
       });
-      return jsonResponse_({ ok: true });
+      if (promptRes && promptRes.ok && promptRes.result && promptRes.result.message_id) {
+        CacheService.getScriptCache().put(
+          'paid_prompt_' + promptRes.result.message_id,
+          JSON.stringify({ leadId: leadId, cardMsgId: msg.message_id }),
+          900
+        );
+      }
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'Ketik nominalnya langsung (contoh: 450k)',
+      });
+      return jsonResponse_({ ok: true, action: 'paid_prompt', lead_id: leadId });
     }
 
     const rowIdx = findLeadRowIndex_(leads, leadId);
@@ -382,7 +394,7 @@ function handleTelegramUpdate_(update, props) {
       }
       tgApi_(botToken, 'answerCallbackQuery', {
         callback_query_id: cq.id,
-        text: rowIdx !== -1 ? `✅ Claimed by ${actor}` : `✅ Claimed by ${actor} (test/not in sheet)`,
+        text: rowIdx !== -1 ? `Claimed by ${actor}` : `Claimed by ${actor} (test/not in sheet)`,
       });
       tgApi_(botToken, 'editMessageReplyMarkup', {
         chat_id: chatId,
@@ -427,7 +439,7 @@ function handleTelegramUpdate_(update, props) {
     return jsonResponse_({ ok: true });
   }
 
-  // 2. Slash command: /paid @username 450k  OR  (replying to a lead card) /paid 450k
+  // 2. Paid amount via ForceReply (plain "450k") OR slash command ("/paid @user 450k" / reply "/paid 450k")
   if (update.message && update.message.text) {
     const msg = update.message;
     const chatId = String((msg.chat && msg.chat.id) || '');
@@ -436,34 +448,63 @@ function handleTelegramUpdate_(update, props) {
     }
 
     const text = String(msg.text || '').trim();
-    const cmdMatch = text.match(/^\/paid(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/i);
-    if (!cmdMatch) {
-      return jsonResponse_({ ok: true, ignored: 'not_paid_cmd' });
-    }
-
-    const argStr = String(cmdMatch[1] || '').trim();
-    const tokens = argStr ? argStr.split(/\s+/) : [];
     const actor = actorLabel_(msg.from);
-
     let target = '';
     let amountRaw = '';
+    let cardMsgId = null;
+    let promptMsgIdToDelete = null;
 
-    if (tokens.length === 1 && msg.reply_to_message) {
-      target = extractTargetFromReply_(msg.reply_to_message);
-      amountRaw = tokens[0];
-    } else if (tokens.length >= 2) {
-      target = tokens[0];
-      amountRaw = tokens.slice(1).join('');
-    } else {
-      tgApi_(botToken, 'sendMessage', {
-        chat_id: chatId,
-        reply_to_message_id: msg.message_id,
-        parse_mode: 'HTML',
-        text:
-          'Format: <code>/paid @username 450k</code> (tanpa scroll)\n' +
-          'Atau reply pesan lead lalu ketik <code>/paid 450k</code>.',
-      });
-      return jsonResponse_({ ok: true });
+    // 2A. Check if replying to a ForceReply "Nominal closing..." prompt
+    if (msg.reply_to_message && msg.reply_to_message.message_id) {
+      const replyId = msg.reply_to_message.message_id;
+      const cachedRaw = CacheService.getScriptCache().get('paid_prompt_' + replyId);
+      const replyText = String(msg.reply_to_message.text || '');
+      if (cachedRaw || replyText.indexOf('Nominal closing untuk') !== -1) {
+        if (cachedRaw) {
+          try {
+            const cached = JSON.parse(cachedRaw);
+            target = String(cached.leadId || '');
+            cardMsgId = cached.cardMsgId || null;
+          } catch (err) {
+            target = extractTargetFromReply_(msg.reply_to_message);
+          }
+          CacheService.getScriptCache().remove('paid_prompt_' + replyId);
+        } else {
+          target = extractTargetFromReply_(msg.reply_to_message);
+        }
+        promptMsgIdToDelete = replyId;
+        // Accept plain "450k" or even "/paid 450k"
+        amountRaw = text.replace(/^\/paid(?:@[A-Za-z0-9_]+)?\s*/i, '').trim();
+      }
+    }
+
+    // 2B. Otherwise check standard /paid slash command
+    if (!target) {
+      const cmdMatch = text.match(/^\/paid(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/i);
+      if (!cmdMatch) {
+        return jsonResponse_({ ok: true, ignored: 'not_paid_cmd' });
+      }
+      const argStr = String(cmdMatch[1] || '').trim();
+      const tokens = argStr ? argStr.split(/\s+/) : [];
+
+      if (tokens.length === 1 && msg.reply_to_message) {
+        target = extractTargetFromReply_(msg.reply_to_message);
+        amountRaw = tokens[0];
+        cardMsgId = msg.reply_to_message.message_id || null;
+      } else if (tokens.length >= 2) {
+        target = tokens[0];
+        amountRaw = tokens.slice(1).join('');
+      } else {
+        tgApi_(botToken, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: msg.message_id,
+          parse_mode: 'HTML',
+          text:
+            'Format: <code>/paid @username 450k</code> (tanpa scroll)\n' +
+            'Atau tap tombol <b>Paid</b> lalu ketik nominalnya langsung (contoh: <code>450k</code>).',
+        });
+        return jsonResponse_({ ok: true });
+      }
     }
 
     const amount = parseRupiah_(amountRaw);
@@ -499,13 +540,34 @@ function handleTelegramUpdate_(update, props) {
       appendNote_(curNotes, `Paid ${formatRupiah_(amount)} by ${actor} (${nowWibClock_()} WIB)`)
     );
 
+    // Update original lead card button to show Paid amount cleanly
+    if (cardMsgId) {
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: cardMsgId,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `Paid · ${formatRupiah_(amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
+          ],
+        },
+      });
+    }
+
+    // Auto-delete the temporary ForceReply prompt message to keep the group tidy
+    if (promptMsgIdToDelete) {
+      tgApi_(botToken, 'deleteMessage', {
+        chat_id: chatId,
+        message_id: promptMsgIdToDelete,
+      });
+    }
+
     tgApi_(botToken, 'sendMessage', {
       chat_id: chatId,
       reply_to_message_id: msg.message_id,
       parse_mode: 'HTML',
       text:
-        `💰 <b>Recorded Paid!</b>\n` +
-        `Lead: <code>${matchedLeadId}</code> (${target})\n` +
+        `<b>Recorded Paid!</b>\n` +
+        `Lead: <code>${matchedLeadId}</code>\n` +
         `Nominal: <b>${formatRupiah_(amount)}</b>\n` +
         `By: ${actor}`,
     });
