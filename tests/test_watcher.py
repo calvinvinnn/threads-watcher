@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-import refresh_token
 import watch_threads
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -30,10 +29,6 @@ class TestConfigIntegrity(unittest.TestCase):
         self.assertEqual(
             watch_threads.THREADS_SEARCH_URL,
             "https://graph.threads.com/v1.0/keyword_search",
-        )
-        self.assertEqual(
-            refresh_token.REFRESH_URL,
-            "https://graph.threads.com/refresh_access_token",
         )
         self.assertEqual(watch_threads.TELEGRAM_API_BASE, "https://api.telegram.org")
 
@@ -320,37 +315,6 @@ class TestRunProfileOffline(unittest.TestCase):
         self.assertIn("<b>🧪 TEST</b>", second_msg)
         self.assertNotIn("Tag:", second_msg)
         self.assertFalse((self.state_dir / "florist.json").exists())
-
-
-class TestRefreshTokenOffline(unittest.TestCase):
-    @patch.dict(
-        os.environ,
-        {
-            "THREADS_ACCESS_TOKEN": "old_tok",
-            "GH_SECRETS_PAT": "pat",
-            "GITHUB_REPOSITORY": "calvinvinnn/threads-watcher",
-        },
-        clear=False,
-    )
-    @patch("refresh_token.subprocess.run")
-    @patch("refresh_token.http_request")
-    def test_refresh_token_uses_gh_secret_set(self, mock_http, mock_run):
-        mock_http.return_value = (
-            200,
-            json.dumps({"access_token": "new_tok", "expires_in": 5184000}),
-        )
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-
-        rc = refresh_token.main()
-        self.assertEqual(rc, 0)
-        mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
-        self.assertEqual(
-            args[0],
-            ["gh", "secret", "set", "THREADS_ACCESS_TOKEN", "--repo", "calvinvinnn/threads-watcher"],
-        )
-        self.assertEqual(kwargs["input"], "new_tok")
-        self.assertEqual(kwargs["env"]["GH_TOKEN"], "pat")
 
 
 if __name__ == "__main__":

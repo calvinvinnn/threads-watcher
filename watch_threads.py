@@ -256,6 +256,7 @@ def format_alert(
     is_test: bool = False,
     keyword_source: str = "",
     sheets_view_url: str = "",
+    include_lead_id: bool = False,
 ) -> str:
     urgency_tier = normalize_urgency_tier(result.get("urgency"))
     is_urgent = urgency_tier == "URGENT"
@@ -266,7 +267,12 @@ def format_alert(
     kw_clean = html.escape(str(keyword_source or post.get("_keyword_source") or "").strip())
     post_id = str(post.get("id") or "").strip()
     permalink_raw = str(post.get("permalink") or "").strip()
-    lead_id = html.escape(make_lead_id(post_id, permalink_raw)) if (post_id or permalink_raw) else ""
+    show_lead_id = include_lead_id or bool(str(sheets_view_url or "").strip())
+    lead_id = (
+        html.escape(make_lead_id(post_id, permalink_raw))
+        if (show_lead_id and (post_id or permalink_raw))
+        else ""
+    )
     text_clean = re.sub(r"\n{3,}", "\n\n", str(post.get("text") or "").strip())[:500]
     sheet_url_raw = str(sheets_view_url or "").strip()
 
@@ -506,6 +512,7 @@ def run_profile(
                         post,
                         is_test=test_sample,
                         sheets_view_url=sheets_view_url,
+                        include_lead_id=bool(sheets_webhook_url or sheets_view_url),
                     )
                     if dry_run:
                         print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
@@ -608,6 +615,7 @@ def run_profile(
                             post,
                             is_test=test_sample,
                             sheets_view_url=sheets_view_url,
+                            include_lead_id=bool(sheets_webhook_url or sheets_view_url),
                         )
                         if dry_run:
                             print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")

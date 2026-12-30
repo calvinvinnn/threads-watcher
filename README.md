@@ -47,7 +47,6 @@ flowchart LR
 | `FLORIST_TELEGRAM_CHAT_ID` | Required | `threads-watch.yml`, `healthcheck.yml` | Target Telegram group/chat ID |
 | `SHEETS_WEBHOOK_URL` | Optional | `threads-watch.yml`, `healthcheck.yml` | Deployed Apps Script Web App URL (skips CRM cleanly if unset) |
 | `SHEETS_WEBHOOK_SECRET` | Optional | `threads-watch.yml`, `healthcheck.yml` | Shared secret matching Apps Script `WEBHOOK_SECRET` |
-| `GH_SECRETS_PAT` | Optional | `refresh-token.yml` | Optional only if using auto-refresh workflow; manual 60-day renewal needs no PAT |
 
 ### GitHub Repository Variables (`Settings → Secrets and variables → Actions → Variables`)
 | Variable | Required? | Default | Purpose |

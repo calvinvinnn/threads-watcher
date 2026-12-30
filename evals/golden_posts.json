@@ -1,7 +1,7 @@
 {
-  "dataset_version": "1.0.0",
+  "dataset_version": "1.1.0",
   "is_synthetic_starter": true,
-  "description": "38 synthetic, anonymized Indonesian and code-mixed Threads posts for evaluating florist lead detection, urgency classification, and noise/out-of-area rejection. Contains zero PII; enrich over time with anonymized real False Positives from the CRM sheet.",
+  "description": "44 synthetic, anonymized Indonesian and code-mixed Threads posts (including Jabodetabek boundary and adversarial edge cases) for evaluating florist lead detection, urgency classification, and noise/out-of-area rejection. Contains zero PII; enrich over time with anonymized real False Positives from the CRM sheet.",
   "reference_now_wib": "2026-12-28T10:00:00+07:00",
   "cases": [
     {
@@ -421,6 +421,72 @@
       "expected_category": "",
       "edge_case_tag": "casual_opinion_not_buyer",
       "notes": "Asking 'is it worth it?' as casual opinion debate, not seeking a florist."
+    },
+    {
+      "id": "adv-001",
+      "text": "Ada rekomen florist Bekasi Barat yg bisa kirim buket ultah besok sore? urgent bgt",
+      "keyword_source": "rekomendasi florist",
+      "expected_is_lead": false,
+      "expected_urgency": "NORMAL",
+      "expected_area": "",
+      "expected_category": "",
+      "edge_case_tag": "bodetabek_boundary_bekasi",
+      "notes": "Jabodetabek boundary trap: Bekasi is outside Jakarta / Tangerang / Tangsel coverage."
+    },
+    {
+      "id": "adv-002",
+      "text": "Cari florist daerah Depok / Margonda buat dekor bunga intimate engagement minggu depan dong",
+      "keyword_source": "cari florist",
+      "expected_is_lead": false,
+      "expected_urgency": "NORMAL",
+      "expected_area": "",
+      "expected_category": "",
+      "edge_case_tag": "bodetabek_boundary_depok",
+      "notes": "Jabodetabek boundary trap: Depok is outside Jakarta / Tangerang / Tangsel coverage."
+    },
+    {
+      "id": "adv-003",
+      "text": "Kemarin sempet panik nyari florist PIK buat besok, untung barusan udah dapet yg bisa same day. Makasih semua yg udah bantu rekomendasi!",
+      "keyword_source": "florist pik",
+      "expected_is_lead": false,
+      "expected_urgency": "NORMAL",
+      "expected_area": "",
+      "expected_category": "",
+      "edge_case_tag": "already_resolved_buyer",
+      "notes": "Contains urgent/PIK/florist keywords, but buyer already found a vendor."
+    },
+    {
+      "id": "adv-004",
+      "text": "Guys butuh vendor di Jaksel buat besok pagi: selain papan bunga grand opening, kita juga perlu 3 hand bouquet fresh buat owner-nya. Ada rekomen?",
+      "keyword_source": "rekomendasi florist jakarta",
+      "expected_is_lead": true,
+      "expected_urgency": "URGENT",
+      "expected_area": "Jakarta Selatan",
+      "expected_category": "Hand Bouquet",
+      "edge_case_tag": "mixed_papan_plus_bouquet",
+      "notes": "Mentions papan bunga but ALSO needs 3 fresh hand bouquets -> must NOT be rejected."
+    },
+    {
+      "id": "adv-005",
+      "text": "Rekomen florist daerah BSD / Alam Sutera dong, butuh buket bunga fresh buat tanggal 31 Desember sore",
+      "keyword_source": "florist bsd",
+      "expected_is_lead": true,
+      "expected_urgency": "NORMAL",
+      "expected_area": "BSD / Alam Sutera",
+      "expected_category": "Hand Bouquet",
+      "edge_case_tag": "date_boundary_3_days",
+      "notes": "Dec 31 is 3 calendar days after reference_now_wib (Dec 28) -> NORMAL, not URGENT."
+    },
+    {
+      "id": "adv-006",
+      "text": "Banyak yg nanya florist bagus daerah Gading Serpong yg bisa dadakan — kebetulan studio aku masih ada 2 slot kosong hari ini, langsung DM aja ya utk pricelist 💐",
+      "keyword_source": "florist gading serpong",
+      "expected_is_lead": false,
+      "expected_urgency": "NORMAL",
+      "expected_area": "",
+      "expected_category": "",
+      "edge_case_tag": "disguised_self_promo",
+      "notes": "Subtle seller self-promo disguised as a helpful local Threads update."
     }
   ]
 }

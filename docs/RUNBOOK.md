@@ -17,8 +17,6 @@ Long-lived Meta Threads user tokens expire after **60 days** and can be refreshe
 3. Update GitHub Repository Variable **`THREADS_TOKEN_EXPIRES_AT`** (`YYYY-MM-DD`, today + 60 days) under **Settings → Secrets and variables → Actions → Variables**.
 4. Run **Actions → Daily Healthcheck & Token Guard → Run workflow** to confirm `days_remaining` resets cleanly.
 
-*(If you also use `.github/workflows/refresh-token.yml` with `GH_SECRETS_PAT`, remember to still keep `THREADS_TOKEN_EXPIRES_AT` updated or rely on manual renewal above if you prefer zero elevated PATs.)*
-
 ---
 
 ## 2. Responding to Alert Messages

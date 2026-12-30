@@ -254,7 +254,7 @@ function doPost(e) {
     }
 
     const nextRow = lastRow + 1;
-    const latencyFormula = `=IF(OR(B${nextRow}="",L${nextRow}=""),"",ROUND((L${nextRow}-B${nextRow})*1440,1))`;
+    const latencyFormula = `=IF(OR(B${nextRow}="",L${nextRow}=""),"",IFERROR(ROUND((L${nextRow}-B${nextRow})*1440,1),""))`;
     const rowValues = [
       leadId,
       payload.detected_at_wib || '',

@@ -102,24 +102,33 @@ class TestSheetsClient(unittest.TestCase):
         self.assertEqual(calls[0][2]["json_body"]["secret"], "top_secret_val")
 
     def test_format_alert_includes_compact_crm_metadata_and_sheet_link(self):
-        msg = watch_threads.format_alert(
+        post = {
+            "id": "555",
+            "username": "buyer_bsd",
+            "timestamp": "2026-12-28T06:00:00+0000",
+            "text": "Cari florist BSD minggu depan",
+            "permalink": "https://www.threads.com/@buyer_bsd/post/555",
+            "_keyword_source": "florist bsd",
+        }
+        result = {"urgency": "later", "category": "Hand Bouquet", "area": "BSD", "reason": "Hidden"}
+
+        # Without Sheets configured -> no Lead ID clutter
+        clean_msg = watch_threads.format_alert("Florist Watcher", result, post)
+        self.assertNotIn("Lead ID:", clean_msg)
+        self.assertNotIn("Tag:", clean_msg)
+        self.assertNotIn("Hidden", clean_msg)
+        self.assertIn("<b>Keyword:</b> florist bsd", clean_msg)
+
+        # With Sheets configured -> shows Lead ID + CRM Sheet link
+        crm_msg = watch_threads.format_alert(
             "Florist Watcher",
-            {"urgency": "later", "category": "Hand Bouquet", "area": "BSD", "reason": "Hidden"},
-            {
-                "id": "555",
-                "username": "buyer_bsd",
-                "timestamp": "2026-12-28T06:00:00+0000",
-                "text": "Cari florist BSD minggu depan",
-                "permalink": "https://www.threads.com/@buyer_bsd/post/555",
-                "_keyword_source": "florist bsd",
-            },
+            result,
+            post,
             sheets_view_url="https://docs.google.com/spreadsheets/d/abc123",
+            include_lead_id=True,
         )
-        self.assertNotIn("Tag:", msg)
-        self.assertNotIn("Hidden", msg)
-        self.assertIn("<b>Keyword:</b> florist bsd", msg)
-        self.assertIn("<b>Lead ID:</b> <code>th_555</code>", msg)
-        self.assertIn('href="https://docs.google.com/spreadsheets/d/abc123"', msg)
+        self.assertIn("<b>Lead ID:</b> <code>th_555</code>", crm_msg)
+        self.assertIn('href="https://docs.google.com/spreadsheets/d/abc123"', crm_msg)
 
 
 class TestHealthcheckLogic(unittest.TestCase):
@@ -207,8 +216,8 @@ class TestEvalScoringAndRegressions(unittest.TestCase):
         dataset = json.loads(run_eval.DEFAULT_DATASET.read_text(encoding="utf-8"))
         errors = run_eval.validate_dataset(dataset)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(len(dataset["cases"]), 36)
-        self.assertLessEqual(len(dataset["cases"]), 40)
+        self.assertGreaterEqual(len(dataset["cases"]), 40)
+        self.assertLessEqual(len(dataset["cases"]), 50)
 
     def test_scoring_math_and_regressions(self):
         cases = [
