@@ -3,14 +3,18 @@
  *
  * Script Properties (Project Settings -> Script Properties):
  *   - WEBHOOK_SECRET     : strong random string (matches GitHub Secret SHEETS_WEBHOOK_SECRET)
- *   - TELEGRAM_BOT_TOKEN : florist Telegram bot token (for 1-tap buttons & /paid command)
+ *   - TELEGRAM_BOT_TOKEN : florist Telegram bot token (for 1-tap buttons, /paid, & receipt OCR)
  *   - TELEGRAM_CHAT_ID   : florist Telegram group chat ID (restricts bot actions to your group)
  *   - WEB_APP_URL        : your deployed Web App URL (used once by registerTelegramWebhook())
+ *   - GEMINI_API_KEY     : Google AI Studio key (optional; enables bukti transfer photo -> Paid OCR)
+ *   - GEMINI_MODEL       : optional override (defaults to gemini-3.5-flash-lite)
  *
  * Updating an existing deployment:
  *   Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy
  *   (keeps the exact same Web App URL so you don't need to edit GitHub Secrets!)
  */
+
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 const LEADS_SHEET = 'Leads';
 const ATTRIBUTION_SHEET = 'Attribution';
@@ -574,13 +578,257 @@ function handleTelegramUpdate_(update, props) {
     return jsonResponse_({ ok: true, status: 'paid_recorded', lead_id: matchedLeadId, amount: amount });
   }
 
+  // 3. Bukti transfer photo -> Gemini Vision OCR -> Auto-log Paid
+  if (
+    update.message &&
+    (update.message.photo ||
+      (update.message.document && String(update.message.document.mime_type || '').indexOf('image/') === 0))
+  ) {
+    return handleReceiptPhoto_(update.message, leads, props, botToken, allowedChatId);
+  }
+
   return jsonResponse_({ ok: true });
+}
+
+function extractTargetFromCaption_(caption) {
+  const clean = String(caption || '').trim();
+  if (!clean) return '';
+  const paidMatch = clean.match(/^\/paid(?:@[A-Za-z0-9_]+)?\s+(\S+)/i);
+  if (paidMatch) return paidMatch[1];
+  const idMatch = clean.match(/\b(th_[A-Za-z0-9_.-]+)\b/);
+  if (idMatch) return idMatch[1];
+  const userMatch = clean.match(/@([A-Za-z0-9_.]+)/);
+  if (userMatch) return userMatch[1];
+  return '';
+}
+
+function escapeHtml_(raw) {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function extractReceiptWithGemini_(geminiKey, model, base64Image, mimeType) {
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+  const prompt =
+    'You extract Indonesian bank transfer / QRIS / e-wallet payment receipts (BCA, Mandiri, BRI, BNI, Seabank, Jago, GoPay, OVO, Dana, ShopeePay, QRIS).\n' +
+    'Return strictly JSON matching the schema:\n' +
+    '- is_receipt: true ONLY if this image is a payment/transfer proof receipt.\n' +
+    '- amount_rp: integer Rupiah amount of the main transfer/payment (ignore separate bank admin fees like 2500/6500; 0 if unreadable).\n' +
+    '- bank_or_method: short label like "BCA", "Mandiri", "QRIS", "GoPay", etc. (empty if unknown).\n' +
+    '- sender_name: short sender name if visible (empty if hidden).\n' +
+    '- tx_time: short date/time string from receipt if visible (empty if unavailable).';
+
+  const payload = {
+    contents: [
+      {
+        parts: [
+          { text: prompt },
+          { inline_data: { mime_type: mimeType || 'image/jpeg', data: base64Image } },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.0,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          is_receipt: { type: 'BOOLEAN' },
+          amount_rp: { type: 'NUMBER' },
+          bank_or_method: { type: 'STRING' },
+          sender_name: { type: 'STRING' },
+          tx_time: { type: 'STRING' },
+        },
+        required: ['is_receipt', 'amount_rp', 'bank_or_method', 'sender_name', 'tx_time'],
+      },
+    },
+  };
+
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+    throw new Error('Gemini Vision HTTP ' + resp.getResponseCode());
+  }
+  const parsed = JSON.parse(resp.getContentText() || '{}');
+  const candidate = parsed.candidates && parsed.candidates[0];
+  const part = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0];
+  if (!part || typeof part.text !== 'string') {
+    throw new Error('Gemini Vision returned empty response');
+  }
+  const raw = part.text.trim();
+  const clean = raw.replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  return JSON.parse(clean);
+}
+
+function handleReceiptPhoto_(msg, leads, props, botToken, allowedChatId) {
+  const chatId = String((msg.chat && msg.chat.id) || '');
+  if (allowedChatId && chatId !== allowedChatId) {
+    return jsonResponse_({ ok: true, ignored: 'chat_mismatch' });
+  }
+
+  let target = '';
+  let cardMsgId = null;
+  let promptMsgIdToDelete = null;
+
+  if (msg.reply_to_message && msg.reply_to_message.message_id) {
+    const replyId = msg.reply_to_message.message_id;
+    const cachedRaw = CacheService.getScriptCache().get('paid_prompt_' + replyId);
+    const replyText = String(msg.reply_to_message.text || '');
+    if (cachedRaw || replyText.indexOf('Nominal closing untuk') !== -1) {
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw);
+          target = String(cached.leadId || '');
+          cardMsgId = cached.cardMsgId || null;
+        } catch (err) {
+          target = extractTargetFromReply_(msg.reply_to_message);
+        }
+        CacheService.getScriptCache().remove('paid_prompt_' + replyId);
+      } else {
+        target = extractTargetFromReply_(msg.reply_to_message);
+      }
+      promptMsgIdToDelete = replyId;
+    } else {
+      target = extractTargetFromReply_(msg.reply_to_message);
+      cardMsgId = replyId;
+    }
+  }
+  if (!target && msg.caption) {
+    target = extractTargetFromCaption_(msg.caption);
+  }
+  if (!target) {
+    // Ignore ordinary photos in the group that are not linked to a lead
+    return jsonResponse_({ ok: true, ignored: 'photo_without_lead_target' });
+  }
+
+  const geminiKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
+  if (!geminiKey) {
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      parse_mode: 'HTML',
+      text: '⚠️ Set <code>GEMINI_API_KEY</code> di Apps Script → Script Properties dulu untuk baca bukti transfer otomatis.',
+    });
+    return jsonResponse_({ ok: false, error: 'GEMINI_API_KEY not set' });
+  }
+
+  const rowIdx = findLeadRowIndex_(leads, target);
+  if (rowIdx === -1) {
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      parse_mode: 'HTML',
+      text: `⚠️ Lead <code>${escapeHtml_(target)}</code> belum ketemu di tab Leads.`,
+    });
+    return jsonResponse_({ ok: true });
+  }
+
+  let fileId = '';
+  let mimeType = 'image/jpeg';
+  if (msg.photo && msg.photo.length > 0) {
+    // Pick highest-resolution photo thumbnail
+    fileId = msg.photo[msg.photo.length - 1].file_id;
+  } else if (msg.document && msg.document.file_id) {
+    fileId = msg.document.file_id;
+    mimeType = msg.document.mime_type || 'image/jpeg';
+  }
+
+  const fileInfo = tgApi_(botToken, 'getFile', { file_id: fileId });
+  if (!fileInfo || !fileInfo.ok || !fileInfo.result || !fileInfo.result.file_path) {
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      text: '⚠️ Gagal mengambil file gambar dari Telegram. Coba ketik /paid 450k.',
+    });
+    return jsonResponse_({ ok: false, error: 'getFile failed' });
+  }
+
+  const fileResp = UrlFetchApp.fetch(
+    `https://api.telegram.org/file/bot${botToken}/${fileInfo.result.file_path}`,
+    { muteHttpExceptions: true }
+  );
+  const b64 = Utilities.base64Encode(fileResp.getContent());
+  const model = (props.getProperty('GEMINI_MODEL') || '').trim() || DEFAULT_GEMINI_MODEL;
+
+  let receipt;
+  try {
+    receipt = extractReceiptWithGemini_(geminiKey, model, b64, mimeType);
+  } catch (err) {
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      text: '⚠️ Gagal membaca bukti transfer. Coba ketik /paid 450k atau tap Paid.',
+    });
+    return jsonResponse_({ ok: false, error: String(err) });
+  }
+
+  const amount = Math.round(Number(receipt && receipt.amount_rp ? receipt.amount_rp : 0));
+  if (!receipt || !receipt.is_receipt || amount <= 0) {
+    tgApi_(botToken, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: msg.message_id,
+      text: '⚠️ Nominal transfer tidak terbaca jelas dari gambar ini. Silakan tap Paid atau ketik /paid @username 450k.',
+    });
+    return jsonResponse_({ ok: true, status: 'unreadable_receipt' });
+  }
+
+  const actor = actorLabel_(msg.from);
+  const matchedLeadId = String(leads.getRange(rowIdx, 1).getValue() || '');
+  const methodLabel = String(receipt.bank_or_method || 'Transfer').trim();
+  const noteBits = [`Paid ${formatRupiah_(amount)} via ${methodLabel}`];
+  if (receipt.tx_time) noteBits.push(String(receipt.tx_time).trim());
+  noteBits.push(`by ${actor} (${nowWibClock_()} WIB)`);
+
+  leads.getRange(rowIdx, 11).setValue('Paid');
+  if (!leads.getRange(rowIdx, 12).getValue()) {
+    leads.getRange(rowIdx, 12).setValue(nowWibFull_());
+  }
+  leads.getRange(rowIdx, 14).setValue(amount);
+  const curNotes = leads.getRange(rowIdx, 15).getValue();
+  leads.getRange(rowIdx, 15).setValue(appendNote_(curNotes, noteBits.join(' · ')));
+
+  if (cardMsgId) {
+    tgApi_(botToken, 'editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: cardMsgId,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: `Paid · ${formatRupiah_(amount)} · ${actor}`, callback_data: `noop:${matchedLeadId}` }],
+        ],
+      },
+    });
+  }
+  if (promptMsgIdToDelete) {
+    tgApi_(botToken, 'deleteMessage', {
+      chat_id: chatId,
+      message_id: promptMsgIdToDelete,
+    });
+  }
+
+  tgApi_(botToken, 'sendMessage', {
+    chat_id: chatId,
+    reply_to_message_id: msg.message_id,
+    parse_mode: 'HTML',
+    text:
+      `<b>Recorded Paid (Bukti Transfer)!</b>\n` +
+      `Lead: <code>${escapeHtml_(matchedLeadId)}</code>\n` +
+      `Nominal: <b>${formatRupiah_(amount)}</b> (${escapeHtml_(methodLabel)})\n` +
+      `By: ${escapeHtml_(actor)}`,
+  });
+  return jsonResponse_({ ok: true, status: 'paid_from_receipt', lead_id: matchedLeadId, amount: amount });
 }
 
 /**
  * Authenticated POST endpoint for:
  *   1. Telegram Bot webhook (when ?tg_secret=... query param is present)
- *   2. GitHub Actions watcher & healthcheck (when JSON body contains secret)
+ *   2. GitHub Actions watcher, healthcheck, & false-positive export (when JSON body contains secret)
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
@@ -606,13 +854,36 @@ function doPost(e) {
       return;
     }
 
-    // Branch B: GitHub Actions Watcher / Healthcheck POST
+    // Branch B: GitHub Actions Watcher / Healthcheck / Eval Sync POST
     if (!payload.secret || payload.secret !== expectedSecret) {
       return jsonResponse_({ ok: false, error: 'Unauthorized' });
     }
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const eventType = String(payload.type || 'lead').toLowerCase();
+
+    if (eventType === 'export_false_positives') {
+      const leads = ss.getSheetByName(LEADS_SHEET);
+      if (!leads || leads.getLastRow() < 2) {
+        return jsonResponse_({ ok: true, count: 0, rows: [] });
+      }
+      const values = leads.getRange(2, 1, leads.getLastRow() - 1, 11).getValues();
+      const fpRows = [];
+      for (let i = 0; i < values.length; i++) {
+        if (String(values[i][10] || '').trim() === 'False Positive') {
+          fpRows.push({
+            lead_id: String(values[i][0] || '').trim(),
+            post_snippet: String(values[i][3] || '').trim(),
+            keyword_source: String(values[i][4] || '').trim(),
+            category: String(values[i][5] || '').trim(),
+            area_detected: String(values[i][6] || '').trim(),
+            urgency_tier: String(values[i][7] || '').trim(),
+            reason: String(values[i][9] || '').trim(),
+          });
+        }
+      }
+      return jsonResponse_({ ok: true, count: fpRows.length, rows: fpRows });
+    }
 
     if (eventType === 'health') {
       let health = ss.getSheetByName(HEALTH_SHEET);

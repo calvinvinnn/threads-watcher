@@ -1,0 +1,88 @@
+name: Sync False Positives to Eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview harvested False Positives without creating a branch"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Harvest False Positives from Google Sheet
+        id: harvest
+        env:
+          SHEETS_WEBHOOK_URL: ${{ secrets.SHEETS_WEBHOOK_URL }}
+          SHEETS_WEBHOOK_SECRET: ${{ secrets.SHEETS_WEBHOOK_SECRET }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          if [ -z "$SHEETS_WEBHOOK_URL" ] || [ -z "$SHEETS_WEBHOOK_SECRET" ]; then
+            echo "SHEETS_WEBHOOK_URL or SHEETS_WEBHOOK_SECRET is not configured." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            python evals/sync_false_positives.py --dry-run | tee sync.log
+          else
+            python evals/sync_false_positives.py | tee sync.log
+          fi
+
+          if git diff --quiet evals/golden_posts.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run offline unit tests & eval schema check
+        if: steps.harvest.outputs.changed == 'true'
+        run: |
+          python -m unittest discover -s tests -v
+          python evals/run_eval.py --mock --report-md /tmp/mock_report.md --report-json /tmp/mock_report.json
+
+      - name: Push review branch (never direct to main)
+        if: steps.harvest.outputs.changed == 'true' && github.event.inputs.dry_run != 'true'
+        run: |
+          BRANCH="eval/false-positives"
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@github.com"
+          git checkout -B "$BRANCH"
+          git add evals/golden_posts.json
+          git commit -m "chore(eval): harvest anonymized False Positives from CRM"
+          git push --force-with-lease origin "$BRANCH"
+
+          {
+            echo "## False Positives Harvested"
+            echo ""
+            echo "New anonymized cases were pushed to branch \`$BRANCH\` (never directly to \`main\`)."
+            echo ""
+            echo "Open a PR to review and trigger the live AI Intent Evaluation check:"
+            echo "- https://github.com/${{ github.repository }}/compare/main...${BRANCH}?expand=1"
+            echo ""
+            echo '```text'
+            cat sync.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary when no changes
+        if: steps.harvest.outputs.changed != 'true'
+        run: |
+          {
+            echo "## False Positives Sync"
+            echo ""
+            echo '```text'
+            cat sync.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

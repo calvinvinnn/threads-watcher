@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import classifier
-from evals import run_eval
+from evals import run_eval, sync_false_positives
 import healthcheck
 import sheets_client
 import watch_threads
@@ -227,7 +227,6 @@ class TestEvalScoringAndRegressions(unittest.TestCase):
         errors = run_eval.validate_dataset(dataset)
         self.assertEqual(errors, [])
         self.assertGreaterEqual(len(dataset["cases"]), 40)
-        self.assertLessEqual(len(dataset["cases"]), 50)
 
     def test_scoring_math_and_regressions(self):
         cases = [
@@ -324,6 +323,119 @@ class TestEvalScoringAndRegressions(unittest.TestCase):
             self.assertTrue(json_path.exists())
             data = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(data["urgency"]["urgent_recall"], 1.0)
+
+
+class TestFalsePositiveSync(unittest.TestCase):
+    def test_anonymize_text_scrubs_all_pii(self):
+        raw = (
+            "Promo florist PIK DM @toko_bunga_jkt atau WA +62 812-3456-7890 / 081299988877 "
+            "link wa.me/6281234567890 email sales@bungapik.id cek https://bungapik.id/katalog"
+        )
+        cleaned = sync_false_positives.anonymize_text(raw)
+        self.assertNotIn("@toko_bunga_jkt", cleaned)
+        self.assertNotIn("812-3456-7890", cleaned)
+        self.assertNotIn("081299988877", cleaned)
+        self.assertNotIn("wa.me", cleaned)
+        self.assertNotIn("sales@bungapik.id", cleaned)
+        self.assertNotIn("https://bungapik.id/katalog", cleaned)
+        self.assertIn("@user", cleaned)
+        self.assertIn("[PHONE]", cleaned)
+        self.assertIn("[EMAIL]", cleaned)
+        self.assertIn("[URL]", cleaned)
+
+    def test_merge_false_positives_is_idempotent_and_valid(self):
+        base_dataset = json.loads(run_eval.DEFAULT_DATASET.read_text(encoding="utf-8"))
+        rows = [
+            {
+                "lead_id": "th_9001",
+                "post_snippet": "Ready stock buket bunga PIK DM @florist_promo WA 081234567890!",
+                "keyword_source": "florist pik",
+                "reason": "Mistakenly flagged promo",
+            },
+            {
+                "lead_id": "th_9002",
+                "post_snippet": "Short",  # too short -> skipped
+                "keyword_source": "florist pik",
+            },
+            {
+                # Same anonymized text as th_9001 with different handle -> deduped
+                "lead_id": "th_9003",
+                "post_snippet": "Ready stock buket bunga PIK DM @other_shop WA 081299998888!",
+                "keyword_source": "florist pik",
+            },
+        ]
+        updated1, added1, skipped1 = sync_false_positives.merge_false_positives(base_dataset, rows)
+        self.assertEqual(len(added1), 1)
+        self.assertEqual(skipped1, 2)
+        self.assertEqual(added1[0]["id"], "fp-001")
+        self.assertFalse(added1[0]["expected_is_lead"])
+        self.assertEqual(added1[0]["expected_urgency"], "NORMAL")
+        self.assertEqual(added1[0]["edge_case_tag"], "prod_false_positive")
+        self.assertNotIn("@florist_promo", added1[0]["text"])
+        self.assertEqual(run_eval.validate_dataset(updated1), [])
+
+        # Re-merging the exact same rows adds zero duplicates
+        updated2, added2, skipped2 = sync_false_positives.merge_false_positives(updated1, rows)
+        self.assertEqual(added2, [])
+        self.assertEqual(skipped2, 3)
+        self.assertEqual(len(updated2["cases"]), len(updated1["cases"]))
+
+    def test_fetch_false_positives_parses_and_redacts_errors(self):
+        def ok_http(_method, _url, **kwargs):
+            self.assertEqual(kwargs["json_body"]["type"], "export_false_positives")
+            return 200, json.dumps({"ok": True, "count": 1, "rows": [{"post_snippet": "Open PO florist BSD"}]})
+
+        rows = sync_false_positives.fetch_false_positives(
+            "https://script.google.com/macros/s/fake/exec",
+            "super_secret_123",
+            http_fn=ok_http,
+        )
+        self.assertEqual(len(rows), 1)
+
+        def fail_http(_method, _url, **_kwargs):
+            return 500, "Failed with super_secret_123"
+
+        with self.assertRaises(RuntimeError) as ctx:
+            sync_false_positives.fetch_false_positives(
+                "https://script.google.com/macros/s/fake/exec",
+                "super_secret_123",
+                http_fn=fail_http,
+            )
+        self.assertNotIn("super_secret_123", str(ctx.exception))
+
+    def test_sync_cli_dry_run_and_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "golden.json"
+            fp_path = Path(tmp) / "fp.json"
+            ds_path.write_text(run_eval.DEFAULT_DATASET.read_text(encoding="utf-8"), encoding="utf-8")
+            fp_path.write_text(
+                json.dumps(
+                    {
+                        "rows": [
+                            {
+                                "post_snippet": "Open PO bunga wisuda area Tangerang DM @bunga_test",
+                                "keyword_source": "florist tangerang",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            orig_count = len(json.loads(ds_path.read_text(encoding="utf-8"))["cases"])
+
+            rc_dry = sync_false_positives.main(
+                ["--dataset", str(ds_path), "--from-json", str(fp_path), "--dry-run"]
+            )
+            self.assertEqual(rc_dry, 0)
+            self.assertEqual(len(json.loads(ds_path.read_text(encoding="utf-8"))["cases"]), orig_count)
+
+            rc_write = sync_false_positives.main(
+                ["--dataset", str(ds_path), "--from-json", str(fp_path)]
+            )
+            self.assertEqual(rc_write, 0)
+            after = json.loads(ds_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(after["cases"]), orig_count + 1)
+            self.assertEqual(after["cases"][-1]["id"], "fp-001")
 
 
 if __name__ == "__main__":

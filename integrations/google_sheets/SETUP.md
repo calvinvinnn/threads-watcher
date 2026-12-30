@@ -45,18 +45,24 @@ In your GitHub repo (**Settings → Secrets and variables → Actions**):
 
 If `SHEETS_WEBHOOK_URL` is unset, `watch_threads.py` skips Sheet logging cleanly with one info log and continues sending Telegram alerts normally.
 
-## 7. Enable 1-Tap Telegram Buttons & `/paid` Command (Zero-Scroll CRM)
+## 7. Enable 1-Tap Telegram Buttons, Receipt OCR & `/paid` Command (Zero-Scroll CRM)
 Update your existing Apps Script project without changing your Web App URL:
 1. Paste the latest [`Code.gs`](./Code.gs) and click **Save**.
-2. In **Project Settings → Script Properties**, add 3 more properties alongside `WEBHOOK_SECRET`:
+2. In **Project Settings → Script Properties**, add these properties alongside `WEBHOOK_SECRET`:
    - `TELEGRAM_BOT_TOKEN` = your florist Telegram bot token
    - `TELEGRAM_CHAT_ID` = your florist Telegram group chat ID (restricts bot actions to your group)
    - `WEB_APP_URL` = your deployed Web App URL (`https://script.google.com/macros/s/.../exec`)
+   - `GEMINI_API_KEY` *(optional)* = your Google AI Studio API key (enables automatic **bukti transfer** photo OCR via Gemini Vision)
+   - `GEMINI_MODEL` *(optional)* = override model (defaults to `gemini-3.5-flash-lite`)
 3. Click **Deploy → Manage deployments → Edit (pencil icon) → Version: New version → Deploy** *(keeps the exact same URL—no need to edit GitHub Secrets!)*.
-4. In the Editor, select **`registerTelegramWebhook`** and click **Run** once.
+4. If setting up the webhook for the first time, select **`registerTelegramWebhook`** in the Editor and click **Run** once.
 
 ### Daily Team Workflow in Telegram (Never Open Sheets Manually)
 - **Claim a lead:** Tap **`Claim`** on the alert card → button updates to `Claimed by @admin · HH:MM WIB` (prevents duplicate DMs!) and auto-fills `status = Contacted` + `first_reply_at`.
-- **Record a sale directly on the card:** Tap **`Paid`** → Telegram automatically opens your keyboard in Reply mode → type just the amount (e.g. `450k`, `1.5jt`, `450000`) → updates `Leads`, updates the card button to `Paid · Rp 450,000`, and auto-deletes the temporary prompt!
+- **Record a sale via Bukti Transfer photo (auto-OCR):**
+  - Reply to a lead card (or the `Paid` prompt) with a screenshot of the bank/QRIS/e-wallet transfer receipt — OR send the receipt photo directly anywhere in the group with caption **`/paid @username`** (or just `@username`).
+  - Gemini Vision extracts the Rupiah transfer amount + bank/method, marks the lead `Paid`, updates `order_value_rp`, updates the card button to `Paid · Rp X · @actor`, and confirms in chat.
+- **Record a sale by typing the amount:** Tap **`Paid`** → Telegram automatically opens your keyboard in Reply mode → type just the amount (e.g. `450k`, `1.5jt`, `450000`) → updates `Leads`, updates the card button, and auto-deletes the temporary prompt!
 - **Record a sale 1–2 days later (no scrolling):** Type **`/paid @username 450k`** anywhere at the bottom of the group.
-- **Mark spam / non-buyer:** Tap **`❌`** → marks `False Positive` in `Leads` so you can feed it back into `evals/golden_posts.json`.
+- **Mark spam / non-buyer (Auto-Learning Feedback Loop):** Tap **`❌`** → marks `False Positive` in `Leads`. Periodically run **GitHub Actions → Sync False Positives to Eval** to export those rows, scrub PII (`@handles`, phone numbers, emails, URLs), and open a PR updating `evals/golden_posts.json`.
+
