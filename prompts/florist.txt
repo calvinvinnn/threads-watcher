@@ -29,6 +29,7 @@ Return a JSON array with one object per input post using these exact keys:
 - "urgency": "urgent" or "later"
 - "category": short label like "Hand Bouquet", "Wedding / Event", "Corporate Floral", "Table Arrangement / Hamper", or "Floral Workshop"
 - "area": short detected area (e.g., "PIK", "Jakarta Barat", "BSD / Gading Serpong") or "Jakarta / Tangerang"
+- "confidence": number from 0.0 to 1.0 indicating confidence in the lead classification
 - "reason": short phrase (max 15 words) explaining why this matches or why it is rejected
 
 Posts JSON:

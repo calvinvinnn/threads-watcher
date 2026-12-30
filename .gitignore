@@ -4,3 +4,7 @@ __pycache__/
 *.log
 .venv/
 state/*.json
+evals/latest_report.md
+evals/latest_report.json
+evals/mock_report.md
+evals/mock_report.json

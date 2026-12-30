@@ -1,0 +1,86 @@
+name: AI Intent Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Optional case limit for quick smoke test (0 = full suite)"
+        type: string
+        default: "0"
+  push:
+    paths:
+      - "prompts/**"
+      - "profiles/**"
+      - "classifier.py"
+      - "watch_threads.py"
+      - "evals/**"
+      - ".github/workflows/eval.yml"
+  pull_request:
+    paths:
+      - "prompts/**"
+      - "profiles/**"
+      - "classifier.py"
+      - "watch_threads.py"
+      - "evals/**"
+      - ".github/workflows/eval.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run offline unit tests and eval schema check
+        run: |
+          python -m unittest discover -s tests -v
+          python evals/run_eval.py --mock --report-md evals/mock_report.md --report-json evals/mock_report.json
+
+      - name: Run live Gemini intent evaluation
+        id: live_eval
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || '' }}
+          EVAL_MIN_URGENT_RECALL: ${{ vars.EVAL_MIN_URGENT_RECALL || '0.90' }}
+          GEMINI_INPUT_USD_PER_1M: ${{ vars.GEMINI_INPUT_USD_PER_1M || '' }}
+          GEMINI_OUTPUT_USD_PER_1M: ${{ vars.GEMINI_OUTPUT_USD_PER_1M || '' }}
+          EVAL_LIMIT: ${{ github.event.inputs.limit || '0' }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "## Live Gemini Eval Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Offline unit tests and golden dataset schema checks passed. \`GEMINI_API_KEY\` secret is not available in this context (e.g., fork PR), so live Gemini API calls were skipped cleanly." >> "$GITHUB_STEP_SUMMARY"
+            echo "ran_live=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "ran_live=true" >> "$GITHUB_OUTPUT"
+          set +e
+          python evals/run_eval.py \
+            --limit "$EVAL_LIMIT" \
+            --baseline evals/baseline.json \
+            --report-md evals/latest_report.md \
+            --report-json evals/latest_report.json
+          EXIT_CODE=$?
+          set -e
+
+          if [ -f evals/latest_report.md ]; then
+            cat evals/latest_report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$EXIT_CODE"
+
+      - name: Upload evaluation report artifact
+        if: always() && steps.live_eval.outputs.ran_live == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-${{ github.run_id }}
+          path: |
+            evals/latest_report.md
+            evals/latest_report.json
+          if-no-files-found: ignore

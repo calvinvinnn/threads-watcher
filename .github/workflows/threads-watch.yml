@@ -14,6 +14,10 @@ on:
         description: "Test Gemini + Telegram with 3 sample posts (no Meta token needed)"
         type: boolean
         default: false
+      dry_run:
+        description: "Dry run without sending Telegram messages or writing state/CRM"
+        type: boolean
+        default: false
       profile:
         description: "Optional profile id to run (leave blank for all enabled profiles)"
         type: string
@@ -38,7 +42,7 @@ jobs:
           python-version: "3.11"
 
       - name: Restore watcher state
-        if: github.event.inputs.test_sample != 'true'
+        if: github.event.inputs.test_sample != 'true' && github.event.inputs.dry_run != 'true'
         uses: actions/cache/restore@v4
         with:
           path: state
@@ -53,16 +57,21 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || '' }}
           FLORIST_TELEGRAM_TOKEN: ${{ secrets.FLORIST_TELEGRAM_TOKEN }}
           FLORIST_TELEGRAM_CHAT_ID: ${{ secrets.FLORIST_TELEGRAM_CHAT_ID }}
+          # Optional Google Sheets Mini-CRM webhook (gracefully skipped if unset):
+          SHEETS_WEBHOOK_URL: ${{ secrets.SHEETS_WEBHOOK_URL }}
+          SHEETS_WEBHOOK_SECRET: ${{ secrets.SHEETS_WEBHOOK_SECRET }}
+          SHEETS_VIEW_URL: ${{ vars.SHEETS_VIEW_URL || '' }}
           # Later, when TWELF is ready, uncomment these 2 lines and add the secrets:
           # TWELF_TELEGRAM_TOKEN: ${{ secrets.TWELF_TELEGRAM_TOKEN }}
           # TWELF_TELEGRAM_CHAT_ID: ${{ secrets.TWELF_TELEGRAM_CHAT_ID }}
           SEED_ONLY: ${{ github.event.inputs.seed_only || 'false' }}
           TEST_SAMPLE: ${{ github.event.inputs.test_sample || 'false' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           ONLY_PROFILE: ${{ github.event.inputs.profile || '' }}
         run: python watch_threads.py
 
       - name: Save watcher state
-        if: always() && github.event.inputs.test_sample != 'true' && hashFiles('state/*.json') != ''
+        if: always() && github.event.inputs.test_sample != 'true' && github.event.inputs.dry_run != 'true' && hashFiles('state/*.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state

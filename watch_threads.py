@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone
+import argparse
+from datetime import datetime, timezone
 import html
 import json
 import os
@@ -6,40 +7,34 @@ from pathlib import Path
 import re
 import sys
 import time
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.error import URLError
+
+import classifier
+from classifier import (
+    DEFAULT_GEMINI_MODEL,
+    GEMINI_API_BASE,
+    GEMINI_BATCH_SIZE,
+    GEMINI_RESPONSE_SCHEMA,
+    MAX_GEMINI_RETRIES,
+    WIB_TZ,
+    format_wib_timestamp,
+    http_request,
+    make_lead_id,
+    normalize_urgency_tier,
+    redact_secrets,
+)
+import sheets_client
 
 THREADS_SEARCH_URL = "https://graph.threads.com/v1.0/keyword_search"
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PROFILES_DIR = Path("profiles")
 STATE_DIR = Path("state")
 
-WIB_TZ = timezone(timedelta(hours=7))
 MIN_THREADS_SINCE = 1688540400  # Meta's documented floor (July 5, 2023 UTC)
 OVERLAP_SECONDS = 1800          # 30-min overlap to catch slightly delayed indexing
 MAX_SEEN_IDS = 1500
-GEMINI_BATCH_SIZE = 15
-MAX_GEMINI_RETRIES = 2
-
-GEMINI_RESPONSE_SCHEMA = {
-    "type": "ARRAY",
-    "items": {
-        "type": "OBJECT",
-        "properties": {
-            "id": {"type": "STRING"},
-            "lead": {"type": "BOOLEAN"},
-            "urgency": {"type": "STRING", "enum": ["urgent", "later"]},
-            "category": {"type": "STRING"},
-            "area": {"type": "STRING"},
-            "reason": {"type": "STRING"},
-        },
-        "required": ["id", "lead", "urgency", "category", "area", "reason"],
-    },
-}
+MAX_CONSECUTIVE_GEMINI_ERRORS = 2
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -49,44 +44,13 @@ def env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def http_request(
-    method: str,
-    url: str,
-    *,
-    params: dict | None = None,
-    json_body: dict | None = None,
-    timeout: int = 25,
-) -> tuple[int, str]:
-    """Minimal stdlib HTTP client returning (status_code, response_text)."""
-    full_url = f"{url}?{urlencode(params)}" if params else url
-    headers = {"User-Agent": "threads-watcher/1.0"}
-    data = None
-    if json_body is not None:
-        data = json.dumps(json_body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-
-    req = Request(full_url, data=data, headers=headers, method=method)
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")
-    except HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        return exc.code, body
-
-
-def format_wib_timestamp(iso_ts: str) -> str:
-    """Convert Meta's ISO-8601 timestamp into a concise WIB display string."""
-    raw = str(iso_ts or "").strip()
-    if not raw:
-        return ""
-    try:
-        normalized = raw.replace("Z", "+00:00")
-        if re.search(r"[+-]\d{4}$", normalized):
-            normalized = normalized[:-2] + ":" + normalized[-2:]
-        dt = datetime.fromisoformat(normalized).astimezone(WIB_TZ)
-        return dt.strftime("%d %b %Y, %H:%M WIB")
-    except ValueError:
-        return ""
+def github_run_url() -> str:
+    server = os.environ.get("GITHUB_SERVER_URL", "").strip().rstrip("/")
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip().strip("/")
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if server and repo and run_id:
+        return f"{server}/{repo}/actions/runs/{run_id}"
+    return ""
 
 
 def send_telegram(token: str, chat_id: str, html_message: str) -> None:
@@ -103,7 +67,38 @@ def send_telegram(token: str, chat_id: str, html_message: str) -> None:
         timeout=20,
     )
     if status < 200 or status >= 300:
-        raise RuntimeError(f"Telegram HTTP {status}: {body[:200]}")
+        safe_body = redact_secrets(body[:200], (token,))
+        raise RuntimeError(f"Telegram HTTP {status}: {safe_body}")
+
+
+def send_runtime_error_alert(
+    tg_token: str,
+    tg_chat_id: str,
+    category: str,
+    detail: str = "",
+    *,
+    secrets: tuple[str, ...] = (),
+    dry_run: bool = False,
+) -> None:
+    """Send one concise redacted runtime error alert to Telegram without leaking secrets."""
+    safe_category = html.escape(redact_secrets(category, secrets))
+    safe_detail = html.escape(redact_secrets(detail, secrets)[:200])
+    run_url = github_run_url()
+
+    lines = [f"⚠️ <b>threads-watcher failed:</b> {safe_category}"]
+    if safe_detail:
+        lines.append(safe_detail)
+    if run_url:
+        lines.append(f'<a href="{html.escape(run_url, quote=True)}">View GitHub Actions run →</a>')
+    message = "\n".join(lines)
+
+    if dry_run or not tg_token or not tg_chat_id:
+        print(f"[alert] {redact_secrets(category, secrets)}: {redact_secrets(detail, secrets)[:200]}")
+        return
+    try:
+        send_telegram(tg_token, tg_chat_id, message)
+    except Exception as exc:
+        print(f"[alert] Failed to send Telegram error alert: {redact_secrets(str(exc), secrets)}")
 
 
 def load_state(profile_id: str, state_dir: Path = STATE_DIR) -> dict:
@@ -153,16 +148,22 @@ def search_threads(
     try:
         status, text = http_request("GET", THREADS_SEARCH_URL, params=params, timeout=25)
     except (URLError, TimeoutError, OSError) as exc:
-        return [], {"message": str(exc)}
+        return [], {"message": redact_secrets(str(exc), (access_token,))}
     try:
         body = json.loads(text) if text else {}
     except ValueError:
         body = {}
     if status != 200 or "error" in body:
-        return [], body.get("error") or {
+        err = body.get("error") or {
+            "http_status": status,
             "message": f"HTTP {status}",
-            "body": text[:300],
+            "body": redact_secrets(text[:300], (access_token,)),
         }
+        if isinstance(err, dict):
+            err.setdefault("http_status", status)
+            if "message" in err:
+                err["message"] = redact_secrets(str(err["message"]), (access_token,))
+        return [], err
     return body.get("data", []), None
 
 
@@ -193,71 +194,15 @@ def classify_batch(
     posts: list[dict],
     now_wib: datetime,
 ) -> dict[str, dict] | None:
-    """Classify a batch of posts with Gemini using structured JSON output."""
-    compact_posts = [
-        {
-            "id": str(post["id"]),
-            "username": str(post.get("username") or ""),
-            "posted_at_wib": format_wib_timestamp(post.get("timestamp", "")),
-            "text": str(post.get("text") or "").strip()[:900],
-        }
-        for post in posts
-    ]
-    now_label = now_wib.strftime("%A, %Y-%m-%d %H:%M WIB")
-    prompt = (
-        prompt_template.replace("{{NOW_WIB}}", now_label)
-        .replace("{{POSTS_JSON}}", json.dumps(compact_posts, ensure_ascii=False, indent=2))
+    """Delegates to shared production classifier (passing module http_request for testability)."""
+    return classifier.classify_batch(
+        api_key,
+        model,
+        prompt_template,
+        posts,
+        now_wib,
+        http_fn=http_request,
     )
-    url = f"{GEMINI_API_BASE}/{model}:generateContent"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "responseSchema": GEMINI_RESPONSE_SCHEMA,
-        },
-    }
-
-    for attempt in range(MAX_GEMINI_RETRIES + 1):
-        try:
-            status, text = http_request(
-                "POST",
-                url,
-                params={"key": api_key},
-                json_body=payload,
-                timeout=35,
-            )
-            if status == 429 or status >= 500:
-                print(
-                    f"Gemini transient HTTP {status} "
-                    f"(attempt {attempt + 1}/{MAX_GEMINI_RETRIES + 1}): {text[:200]}"
-                )
-                if attempt < MAX_GEMINI_RETRIES:
-                    time.sleep(2 * (attempt + 1))
-                    continue
-                return None
-            if status < 200 or status >= 300:
-                raise RuntimeError(f"Gemini HTTP {status}: {text[:200]}")
-
-            data = json.loads(text)
-            raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL)
-            parsed = json.loads(raw)
-            if not isinstance(parsed, list):
-                return None
-
-            results: dict[str, dict] = {}
-            for item in parsed:
-                if isinstance(item, dict) and item.get("id") and "lead" in item:
-                    results[str(item["id"])] = item
-            return results
-        except Exception as exc:
-            print(f"Gemini error (attempt {attempt + 1}/{MAX_GEMINI_RETRIES + 1}): {exc}")
-            if attempt < MAX_GEMINI_RETRIES:
-                time.sleep(2 * (attempt + 1))
-                continue
-            return None
-    return None
 
 
 def build_sample_posts(now_dt: datetime) -> list[dict]:
@@ -270,6 +215,7 @@ def build_sample_posts(now_dt: datetime) -> list[dict]:
             "timestamp": iso_now,
             "is_reply": False,
             "permalink": "https://www.threads.com",
+            "_keyword_source": "florist pik",
             "text": (
                 "Guys rekomendasi florist daerah PIK atau Jakbar dong, "
                 "butuh buket bunga fresh buat anniversary besok sore, dadakan banget 😭"
@@ -281,6 +227,7 @@ def build_sample_posts(now_dt: datetime) -> list[dict]:
             "timestamp": iso_now,
             "is_reply": False,
             "permalink": "https://www.threads.com",
+            "_keyword_source": "florist bsd",
             "text": (
                 "Lagi cari vendor florist buat dekor bunga intimate wedding "
                 "bulan depan di daerah BSD / Gading Serpong, ada rekomen?"
@@ -292,6 +239,7 @@ def build_sample_posts(now_dt: datetime) -> list[dict]:
             "timestamp": iso_now,
             "is_reply": False,
             "permalink": "https://www.threads.com",
+            "_keyword_source": "buket bunga jakarta",
             "text": (
                 "OPEN PO buket wisuda & fresh flower Jakarta Barat! "
                 "Ready stock hari ini, DM to order untuk price list ya kak 🌸✨"
@@ -306,15 +254,21 @@ def format_alert(
     post: dict,
     *,
     is_test: bool = False,
+    keyword_source: str = "",
+    sheets_view_url: str = "",
 ) -> str:
-    urgency_raw = str(result.get("urgency") or "later").strip().lower()
-    is_urgent = urgency_raw == "urgent"
+    urgency_tier = normalize_urgency_tier(result.get("urgency"))
+    is_urgent = urgency_tier == "URGENT"
 
     area = html.escape(str(result.get("area") or "").strip())
     username = html.escape(str(post.get("username") or "").strip())
     posted_wib = html.escape(format_wib_timestamp(post.get("timestamp", "")))
-    text_clean = re.sub(r"\n{3,}", "\n\n", str(post.get("text") or "").strip())[:500]
+    kw_clean = html.escape(str(keyword_source or post.get("_keyword_source") or "").strip())
+    post_id = str(post.get("id") or "").strip()
     permalink_raw = str(post.get("permalink") or "").strip()
+    lead_id = html.escape(make_lead_id(post_id, permalink_raw)) if (post_id or permalink_raw) else ""
+    text_clean = re.sub(r"\n{3,}", "\n\n", str(post.get("text") or "").strip())[:500]
+    sheet_url_raw = str(sheets_view_url or "").strip()
 
     lines: list[str] = []
     if is_test:
@@ -325,17 +279,60 @@ def format_alert(
         lines.append(f"<b>Area:</b> {area}")
     if posted_wib:
         lines.append(f"<b>Time &amp; Date:</b> {posted_wib}")
+    if kw_clean:
+        lines.append(f"<b>Keyword:</b> {kw_clean}")
+    if lead_id:
+        lines.append(f"<b>Lead ID:</b> <code>{lead_id}</code>")
 
     if lines:
         lines.append("")
     lines.append("<b>Post:</b>")
     lines.append(html.escape(text_clean))
 
+    link_parts: list[str] = []
     if permalink_raw:
         permalink = html.escape(permalink_raw, quote=True)
         link_label = f"Open post (@{username}) →" if username else "Open post →"
-        lines.extend(["", f'<a href="{permalink}">{link_label}</a>'])
+        link_parts.append(f'<a href="{permalink}">{link_label}</a>')
+    if sheet_url_raw:
+        safe_sheet_url = html.escape(sheet_url_raw, quote=True)
+        link_parts.append(f'<a href="{safe_sheet_url}">Open CRM Sheet →</a>')
+    if link_parts:
+        lines.extend(["", " · ".join(link_parts)])
     return "\n".join(lines)
+
+
+def _log_lead_to_sheets(
+    *,
+    profile_id: str,
+    post: dict,
+    result: dict,
+    now_dt: datetime,
+    sheets_webhook_url: str,
+    sheets_webhook_secret: str,
+    dry_run: bool,
+    sheets_disabled_logged: list[bool],
+) -> bool:
+    """Optionally log a qualified lead to Google Sheets without ever blocking Telegram alerts."""
+    if not sheets_webhook_url:
+        if not sheets_disabled_logged[0]:
+            print(f"[{profile_id}] SHEETS_WEBHOOK_URL not set; skipping Google Sheets CRM logging.")
+            sheets_disabled_logged[0] = True
+        return False
+
+    ok, status_label, detail = sheets_client.log_lead(
+        sheets_webhook_url,
+        sheets_webhook_secret,
+        profile_id=profile_id,
+        post=post,
+        result=result,
+        detected_at=now_dt,
+        keyword_source=str(post.get("_keyword_source") or ""),
+        dry_run=dry_run,
+    )
+    if not ok:
+        print(f"[{profile_id}] Sheets logging failed ({status_label}): {detail}")
+    return ok
 
 
 def run_profile(
@@ -345,13 +342,24 @@ def run_profile(
     gemini_model: str,
     seed_only: bool = False,
     test_sample: bool = False,
+    dry_run: bool = False,
+    sheets_webhook_url: str = "",
+    sheets_webhook_secret: str = "",
+    sheets_view_url: str = "",
     state_dir: Path = STATE_DIR,
 ) -> int:
     profile_id = profile["id"]
     profile_name = profile.get("name", profile_id)
     tg_token = os.environ.get(profile["telegram_token_env"], "").strip()
     tg_chat_id = os.environ.get(profile["telegram_chat_id_env"], "").strip()
-    if not tg_token or not tg_chat_id:
+    all_secrets = (
+        threads_token,
+        gemini_api_key,
+        tg_token,
+        sheets_webhook_secret,
+    )
+
+    if not dry_run and (not tg_token or not tg_chat_id):
         print(
             f"[{profile_id}] Missing Telegram secrets "
             f"({profile['telegram_token_env']} / {profile['telegram_chat_id_env']})."
@@ -359,10 +367,11 @@ def run_profile(
         return 1
 
     prompt_template = Path(profile["prompt_file"]).read_text(encoding="utf-8")
-    state = load_state(profile_id, state_dir=state_dir) if not test_sample else {
-        "last_run_unix": 0,
-        "seen_ids": [],
-    }
+    state = (
+        load_state(profile_id, state_dir=state_dir)
+        if (not test_sample and not dry_run)
+        else {"last_run_unix": 0, "seen_ids": []}
+    )
     seen_ids = state["seen_ids"]
     seen_set = set(seen_ids)
 
@@ -392,10 +401,17 @@ def run_profile(
     had_fatal_error = False
     had_partial_error = False
     alerts_sent = 0
+    sheets_logged = 0
     classified_count = 0
+    consecutive_gemini_errors = 0
+    sheets_disabled_logged = [False]
+
+    if not sheets_webhook_url:
+        print(f"[{profile_id}] SHEETS_WEBHOOK_URL not set; Google Sheets CRM logging disabled.")
+        sheets_disabled_logged[0] = True
 
     try:
-        # 1. Fetch and deduplicate across all queries first (or load sample posts in test mode)
+        # 1. Fetch and deduplicate across all queries first (or load sample posts in test/dry mode)
         if test_sample:
             for post in build_sample_posts(now_dt):
                 fetched_count += 1
@@ -414,21 +430,28 @@ def run_profile(
                 )
                 if err is not None:
                     code = err.get("code")
-                    msg = err.get("message", "Unknown Threads API error")
-                    print(f"[{profile_id}] API error on '{q_text}': {err}")
-                    if code == 190:
-                        send_telegram(
+                    http_status = err.get("http_status")
+                    msg = redact_secrets(str(err.get("message", "Unknown Threads API error")), all_secrets)
+                    print(f"[{profile_id}] API error on '{q_text}': {msg}")
+                    if code == 190 or http_status == 401:
+                        send_runtime_error_alert(
                             tg_token,
                             tg_chat_id,
-                            f"⚠️ <b>{html.escape(profile_name)} paused:</b> Threads access token expired or invalid (code 190). Check the refresh workflow.",
+                            f"{profile_name} — Threads token expired or invalid (code 190)",
+                            "Refresh your Meta Threads long-lived token and update THREADS_ACCESS_TOKEN.",
+                            secrets=all_secrets,
+                            dry_run=dry_run,
                         )
                         had_fatal_error = True
                         break
-                    if code == 10:
-                        send_telegram(
+                    if code == 10 or http_status == 403:
+                        send_runtime_error_alert(
                             tg_token,
                             tg_chat_id,
-                            f"⚠️ <b>{html.escape(profile_name)} error:</b> Permission denied ({html.escape(str(msg))}). Verify threads_keyword_search approval.",
+                            f"{profile_name} — Threads API permission denied",
+                            f"{msg} (verify threads_keyword_search approval).",
+                            secrets=all_secrets,
+                            dry_run=dry_run,
                         )
                         had_fatal_error = True
                         break
@@ -449,7 +472,9 @@ def run_profile(
                     fetched_count += 1
                     if post_id in seen_set or post_id in candidates:
                         continue
-                    candidates[post_id] = post
+                    enriched = dict(post)
+                    enriched["_keyword_source"] = q_text
+                    candidates[post_id] = enriched
 
                 time.sleep(0.4)
 
@@ -459,7 +484,7 @@ def run_profile(
                 seen_set.add(post_id)
                 seen_ids.append(post_id)
 
-        # 3. Normal watch / test_sample mode: direct mentions -> pre-filter -> batched Gemini -> Telegram
+        # 3. Normal watch / test_sample mode: direct mentions -> pre-filter -> batched Gemini -> Telegram + Sheets
         elif not had_fatal_error and candidates:
             to_classify: list[dict] = []
 
@@ -472,21 +497,46 @@ def run_profile(
                         "urgency": "urgent",
                         "category": "Direct Mention",
                         "area": "",
+                        "confidence": 1.0,
                         "reason": f"Matched direct keyword: {matched_term}",
                     }
-                    try:
-                        send_telegram(
-                            tg_token,
-                            tg_chat_id,
-                            format_alert(profile_name, result, post, is_test=test_sample),
-                        )
+                    alert_html = format_alert(
+                        profile_name,
+                        result,
+                        post,
+                        is_test=test_sample,
+                        sheets_view_url=sheets_view_url,
+                    )
+                    if dry_run:
+                        print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                         alerts_sent += 1
-                        seen_set.add(post_id)
-                        seen_ids.append(post_id)
-                        time.sleep(0.3)
-                    except Exception as exc:
-                        print(f"[{profile_id}] Telegram send failed for {post_id}: {exc}")
-                        had_partial_error = True
+                    else:
+                        try:
+                            send_telegram(tg_token, tg_chat_id, alert_html)
+                            alerts_sent += 1
+                            time.sleep(0.3)
+                        except Exception as exc:
+                            print(
+                                f"[{profile_id}] Telegram send failed for {post_id}: "
+                                f"{redact_secrets(str(exc), all_secrets)}"
+                            )
+                            had_partial_error = True
+                            continue
+
+                    if _log_lead_to_sheets(
+                        profile_id=profile_id,
+                        post=post,
+                        result=result,
+                        now_dt=now_dt,
+                        sheets_webhook_url=sheets_webhook_url,
+                        sheets_webhook_secret=sheets_webhook_secret,
+                        dry_run=dry_run or test_sample,
+                        sheets_disabled_logged=sheets_disabled_logged,
+                    ):
+                        sheets_logged += 1
+
+                    seen_set.add(post_id)
+                    seen_ids.append(post_id)
                     continue
 
                 if matches_excluded_term(text, exclude_terms):
@@ -498,16 +548,44 @@ def run_profile(
 
             for i in range(0, len(to_classify), GEMINI_BATCH_SIZE):
                 batch = to_classify[i : i + GEMINI_BATCH_SIZE]
-                batch_results = classify_batch(
-                    gemini_api_key, gemini_model, prompt_template, batch, now_dt
-                )
+                if dry_run and not gemini_api_key:
+                    batch_results = {
+                        str(p["id"]): {
+                            "id": str(p["id"]),
+                            "lead": "sample_promo" not in str(p["id"]),
+                            "urgency": "urgent" if "urgent" in str(p["id"]) else "later",
+                            "category": "Hand Bouquet",
+                            "area": "PIK" if "urgent" in str(p["id"]) else "BSD",
+                            "confidence": 0.9,
+                            "reason": "Dry-run synthetic classification",
+                        }
+                        for p in batch
+                    }
+                else:
+                    batch_results = classify_batch(
+                        gemini_api_key, gemini_model, prompt_template, batch, now_dt
+                    )
+
                 if batch_results is None:
+                    consecutive_gemini_errors += 1
                     print(
                         f"[{profile_id}] Gemini batch failed ({len(batch)} posts); "
                         "will retry on next run."
                     )
                     had_partial_error = True
+                    if consecutive_gemini_errors >= MAX_CONSECUTIVE_GEMINI_ERRORS:
+                        send_runtime_error_alert(
+                            tg_token,
+                            tg_chat_id,
+                            f"{profile_name} — repeated Gemini classification failures",
+                            "Multiple Gemini batches failed in a single run.",
+                            secrets=all_secrets,
+                            dry_run=dry_run,
+                        )
+                        had_fatal_error = True
+                        break
                     break
+                consecutive_gemini_errors = 0
 
                 for post in batch:
                     post_id = str(post["id"])
@@ -517,29 +595,53 @@ def run_profile(
                         continue
 
                     classified_count += 1
-                    if test_sample:
+                    if test_sample or dry_run:
                         print(
                             f"[{profile_id}] sample {post_id}: lead={result.get('lead')} "
-                            f"urgency={result.get('urgency')} reason={result.get('reason')}"
+                            f"urgency={normalize_urgency_tier(result.get('urgency'))} "
+                            f"reason={result.get('reason')}"
                         )
                     if bool(result.get("lead")):
-                        try:
-                            send_telegram(
-                                tg_token,
-                                tg_chat_id,
-                                format_alert(profile_name, result, post, is_test=test_sample),
-                            )
+                        alert_html = format_alert(
+                            profile_name,
+                            result,
+                            post,
+                            is_test=test_sample,
+                            sheets_view_url=sheets_view_url,
+                        )
+                        if dry_run:
+                            print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                             alerts_sent += 1
-                            time.sleep(0.3)
-                        except Exception as exc:
-                            print(f"[{profile_id}] Telegram send failed for {post_id}: {exc}")
-                            had_partial_error = True
-                            continue
+                        else:
+                            try:
+                                send_telegram(tg_token, tg_chat_id, alert_html)
+                                alerts_sent += 1
+                                time.sleep(0.3)
+                            except Exception as exc:
+                                print(
+                                    f"[{profile_id}] Telegram send failed for {post_id}: "
+                                    f"{redact_secrets(str(exc), all_secrets)}"
+                                )
+                                had_partial_error = True
+                                continue
+
+                        # Sheets CRM logging runs after Telegram and never blocks alert delivery
+                        if _log_lead_to_sheets(
+                            profile_id=profile_id,
+                            post=post,
+                            result=result,
+                            now_dt=now_dt,
+                            sheets_webhook_url=sheets_webhook_url,
+                            sheets_webhook_secret=sheets_webhook_secret,
+                            dry_run=dry_run or test_sample,
+                            sheets_disabled_logged=sheets_disabled_logged,
+                        ):
+                            sheets_logged += 1
 
                     seen_set.add(post_id)
                     seen_ids.append(post_id)
     finally:
-        if not test_sample:
+        if not test_sample and not dry_run:
             next_last_run = (
                 now_unix
                 if (not had_fatal_error and not had_partial_error)
@@ -547,30 +649,95 @@ def run_profile(
             )
             save_state(profile_id, next_last_run, seen_ids, state_dir=state_dir)
 
-    mode_label = "test_sample" if test_sample else ("seed" if seed_only else "watch")
+    mode_label = (
+        "dry_run"
+        if dry_run
+        else ("test_sample" if test_sample else ("seed" if seed_only else "watch"))
+    )
     print(
         f"[{profile_id}] mode={mode_label} | "
         f"fetched={fetched_count} | unique_new={len(candidates)} | "
-        f"classified={classified_count} | alerts_sent={alerts_sent}"
+        f"classified={classified_count} | alerts_sent={alerts_sent} | "
+        f"sheets_logged={sheets_logged}"
     )
     if had_fatal_error or (test_sample and had_partial_error):
         return 1
     return 0
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Config-driven Threads lead watcher")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run without sending Telegram messages, writing state, or posting to Sheets",
+    )
+    parser.add_argument(
+        "--test-sample",
+        action="store_true",
+        help="Use 3 synthetic Indonesian florist sample posts instead of calling Meta Threads API",
+    )
+    parser.add_argument(
+        "--seed-only",
+        action="store_true",
+        help="Record current post IDs without calling Gemini or sending alerts",
+    )
+    parser.add_argument(
+        "--profile",
+        default="",
+        help="Optional profile id to run (defaults to ONLY_PROFILE env var or all enabled)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     threads_token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
-    seed_only = env_bool("SEED_ONLY", default=False)
-    test_sample = env_bool("TEST_SAMPLE", default=False)
-    only_profile = os.environ.get("ONLY_PROFILE", "").strip()
+    seed_only = args.seed_only or env_bool("SEED_ONLY", default=False)
+    test_sample = args.test_sample or env_bool("TEST_SAMPLE", default=False)
+    dry_run = args.dry_run or env_bool("DRY_RUN", default=False)
+    only_profile = args.profile.strip() or os.environ.get("ONLY_PROFILE", "").strip()
+
+    sheets_webhook_url = os.environ.get("SHEETS_WEBHOOK_URL", "").strip()
+    sheets_webhook_secret = os.environ.get("SHEETS_WEBHOOK_SECRET", "").strip()
+    sheets_view_url = os.environ.get("SHEETS_VIEW_URL", "").strip()
+
+    fallback_tg_token = os.environ.get("FLORIST_TELEGRAM_TOKEN", "").strip()
+    fallback_tg_chat = os.environ.get("FLORIST_TELEGRAM_CHAT_ID", "").strip()
+    all_secrets = (
+        threads_token,
+        gemini_api_key,
+        fallback_tg_token,
+        sheets_webhook_secret,
+    )
+
+    if dry_run and not threads_token and not test_sample:
+        print("[watcher] dry-run without THREADS_ACCESS_TOKEN; using synthetic sample posts.")
+        test_sample = True
 
     if not test_sample and not threads_token:
         print("Missing THREADS_ACCESS_TOKEN.", file=sys.stderr)
+        send_runtime_error_alert(
+            fallback_tg_token,
+            fallback_tg_chat,
+            "missing configuration",
+            "THREADS_ACCESS_TOKEN is not set.",
+            secrets=all_secrets,
+            dry_run=dry_run,
+        )
         return 1
-    if (test_sample or not seed_only) and not gemini_api_key:
+    if (test_sample or not seed_only) and not gemini_api_key and not dry_run:
         print("Missing GEMINI_API_KEY.", file=sys.stderr)
+        send_runtime_error_alert(
+            fallback_tg_token,
+            fallback_tg_chat,
+            "missing configuration",
+            "GEMINI_API_KEY is not set.",
+            secrets=all_secrets,
+            dry_run=dry_run,
+        )
         return 1
 
     profile_files = sorted(PROFILES_DIR.glob("*.json"))
@@ -581,25 +748,42 @@ def main() -> int:
     exit_code = 0
     ran_any = False
 
-    for path in profile_files:
-        profile = json.loads(path.read_text(encoding="utf-8"))
-        if only_profile and profile.get("id") != only_profile:
-            continue
-        if not profile.get("enabled", False):
-            print(f"[{profile.get('id', path.stem)}] skipped (enabled=false)")
-            continue
-        ran_any = True
-        exit_code = max(
-            exit_code,
-            run_profile(
-                profile,
-                threads_token=threads_token,
-                gemini_api_key=gemini_api_key,
-                gemini_model=gemini_model,
-                seed_only=seed_only,
-                test_sample=test_sample,
-            ),
+    try:
+        for path in profile_files:
+            profile = json.loads(path.read_text(encoding="utf-8"))
+            if only_profile and profile.get("id") != only_profile:
+                continue
+            if not profile.get("enabled", False):
+                print(f"[{profile.get('id', path.stem)}] skipped (enabled=false)")
+                continue
+            ran_any = True
+            exit_code = max(
+                exit_code,
+                run_profile(
+                    profile,
+                    threads_token=threads_token,
+                    gemini_api_key=gemini_api_key,
+                    gemini_model=gemini_model,
+                    seed_only=seed_only,
+                    test_sample=test_sample,
+                    dry_run=dry_run,
+                    sheets_webhook_url=sheets_webhook_url,
+                    sheets_webhook_secret=sheets_webhook_secret,
+                    sheets_view_url=sheets_view_url,
+                ),
+            )
+    except Exception as exc:
+        safe_err = redact_secrets(str(exc), all_secrets)
+        print(f"Unhandled watcher error: {safe_err}", file=sys.stderr)
+        send_runtime_error_alert(
+            fallback_tg_token,
+            fallback_tg_chat,
+            f"unhandled {type(exc).__name__}",
+            safe_err,
+            secrets=all_secrets,
+            dry_run=dry_run,
         )
+        return 1
 
     if not ran_any:
         print("No enabled profiles matched.")
