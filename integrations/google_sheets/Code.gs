@@ -534,12 +534,14 @@ function doPost(e) {
     const payload = JSON.parse(raw);
 
     // Branch A: Telegram Bot Webhook (?tg_secret=...)
+    // IMPORTANT: Return nothing (bare `return;`) so Apps Script responds HTTP 200 to Telegram
+    // instead of a ContentService HTTP 302 redirect (which Telegram does not follow).
     const tgSecret = (e && e.parameter && e.parameter.tg_secret) ? String(e.parameter.tg_secret).trim() : '';
     if (tgSecret) {
-      if (tgSecret !== expectedSecret) {
-        return jsonResponse_({ ok: false, error: 'Unauthorized' });
+      if (tgSecret === expectedSecret) {
+        handleTelegramUpdate_(payload, props);
       }
-      return handleTelegramUpdate_(payload, props);
+      return;
     }
 
     // Branch B: GitHub Actions Watcher / Healthcheck POST
