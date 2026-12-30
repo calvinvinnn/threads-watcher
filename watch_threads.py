@@ -59,9 +59,9 @@ def build_lead_reply_markup(lead_id: str) -> dict:
     return {
         "inline_keyboard": [
             [
-                {"text": "✋ Claim / DM", "callback_data": f"claim:{short_id}"},
-                {"text": "💰 Paid", "callback_data": f"paid:{short_id}"},
-                {"text": "❌ Spam", "callback_data": f"spam:{short_id}"},
+                {"text": "Claim", "callback_data": f"claim:{short_id}"},
+                {"text": "Paid", "callback_data": f"paid:{short_id}"},
+                {"text": "❌", "callback_data": f"spam:{short_id}"},
             ]
         ]
     }

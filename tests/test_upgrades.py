@@ -133,7 +133,7 @@ class TestSheetsClient(unittest.TestCase):
     def test_build_lead_reply_markup_buttons(self):
         markup = watch_threads.build_lead_reply_markup("th_18055123456789")
         row = markup["inline_keyboard"][0]
-        self.assertEqual(len(row), 3)
+        self.assertEqual([b["text"] for b in row], ["Claim", "Paid", "❌"])
         self.assertEqual(row[0]["callback_data"], "claim:th_18055123456789")
         self.assertEqual(row[1]["callback_data"], "paid:th_18055123456789")
         self.assertEqual(row[2]["callback_data"], "spam:th_18055123456789")

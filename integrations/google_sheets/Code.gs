@@ -389,11 +389,11 @@ function handleTelegramUpdate_(update, props) {
         message_id: msg.message_id,
         reply_markup: {
           inline_keyboard: [
-            [{ text: `✅ Claimed by ${actor} · ${clock} WIB`, callback_data: `noop:${leadId}` }],
+            [{ text: `Claimed by ${actor} · ${clock} WIB`, callback_data: `noop:${leadId}` }],
             [
-              { text: '💰 Paid', callback_data: `paid:${leadId}` },
-              { text: '❌ Lost', callback_data: `lost:${leadId}` },
-              { text: '❌ Spam', callback_data: `spam:${leadId}` },
+              { text: 'Paid', callback_data: `paid:${leadId}` },
+              { text: 'Lost', callback_data: `lost:${leadId}` },
+              { text: '❌', callback_data: `spam:${leadId}` },
             ],
           ],
         },
@@ -403,7 +403,7 @@ function handleTelegramUpdate_(update, props) {
 
     if (action === 'spam' || action === 'lost') {
       const newStatus = action === 'spam' ? 'False Positive' : 'Lost';
-      const badge = action === 'spam' ? `❌ False Positive · ${actor}` : `❌ Lost · ${actor}`;
+      const badge = action === 'spam' ? `❌ False Positive · ${actor}` : `Lost · ${actor}`;
       if (rowIdx !== -1) {
         leads.getRange(rowIdx, 11).setValue(newStatus);
         const curNotes = leads.getRange(rowIdx, 15).getValue();
