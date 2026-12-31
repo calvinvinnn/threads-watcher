@@ -24,6 +24,10 @@ on:
         description: "Optional profile id to run (leave blank for all enabled profiles)"
         type: string
         default: ""
+      lookback_hours:
+        description: "Optional one-off lookback window in hours (e.g. 72 for 3 days; blank = normal)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -72,6 +76,7 @@ jobs:
           TEST_SAMPLE: ${{ github.event.inputs.test_sample || 'false' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           ONLY_PROFILE: ${{ github.event.inputs.profile || '' }}
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '' }}
         run: python watch_threads.py
 
       - name: Save watcher state

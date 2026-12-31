@@ -441,7 +441,11 @@ def run_profile(
 
     now_dt = datetime.now(WIB_TZ)
     now_unix = int(now_dt.timestamp())
-    if state["last_run_unix"] > 0:
+    override_lookback_raw = os.environ.get("LOOKBACK_HOURS", "").strip()
+    override_lookback = int(override_lookback_raw) if override_lookback_raw.isdigit() else 0
+    if override_lookback > 0:
+        since_unix = max(now_unix - (override_lookback * 3600), MIN_THREADS_SINCE)
+    elif state["last_run_unix"] > 0:
         since_unix = max(state["last_run_unix"] - OVERLAP_SECONDS, MIN_THREADS_SINCE)
     else:
         lookback_hours = int(profile.get("initial_lookback_hours", 24))
