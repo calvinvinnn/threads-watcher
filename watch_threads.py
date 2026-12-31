@@ -9,6 +9,7 @@ import sys
 import time
 from urllib.error import URLError
 
+import apify_source
 import classifier
 from classifier import (
     DEFAULT_GEMINI_MODEL,
@@ -191,6 +192,29 @@ def search_threads(
     return body.get("data", []), None
 
 
+def search_threads_apify(
+    apify_token: str,
+    queries: list[str],
+    since_unix: int,
+    *,
+    actor_id: str = apify_source.DEFAULT_APIFY_ACTOR,
+    limit_per_query: int = 9,
+    search_sort: str = "recent",
+    max_total_charge_usd: float = apify_source.DEFAULT_MAX_CHARGE_USD,
+) -> tuple[list[dict], dict | None]:
+    """Delegates to pluggable Apify adapter (passing module http_request for testability)."""
+    return apify_source.search_threads_apify(
+        apify_token,
+        queries,
+        since_unix,
+        actor_id=actor_id,
+        limit_per_query=limit_per_query,
+        search_sort=search_sort,
+        max_total_charge_usd=max_total_charge_usd,
+        http_fn=http_request,
+    )
+
+
 def matches_always_alert(post_text: str, terms: list[str]) -> str | None:
     """Whole-word match for exact brand/keyword triggers that bypass Gemini."""
     lower = post_text.lower()
@@ -365,6 +389,13 @@ def _log_lead_to_sheets(
     return ok
 
 
+def resolve_data_source(profile: dict) -> str:
+    override = os.environ.get("DATA_SOURCE", "").strip().lower()
+    if override:
+        return override
+    return str(profile.get("data_source") or "meta").strip().lower()
+
+
 def run_profile(
     profile: dict,
     threads_token: str,
@@ -377,13 +408,16 @@ def run_profile(
     sheets_webhook_secret: str = "",
     sheets_view_url: str = "",
     state_dir: Path = STATE_DIR,
+    apify_token: str = "",
 ) -> int:
     profile_id = profile["id"]
     profile_name = profile.get("name", profile_id)
+    data_source = resolve_data_source(profile)
     tg_token = os.environ.get(profile["telegram_token_env"], "").strip()
     tg_chat_id = os.environ.get(profile["telegram_chat_id_env"], "").strip()
     all_secrets = (
         threads_token,
+        apify_token,
         gemini_api_key,
         tg_token,
         sheets_webhook_secret,
@@ -440,12 +474,85 @@ def run_profile(
         print(f"[{profile_id}] SHEETS_WEBHOOK_URL not set; Google Sheets CRM logging disabled.")
         sheets_disabled_logged[0] = True
 
+    def ingest_posts(posts: list[dict], default_kw: str = "") -> None:
+        nonlocal fetched_count
+        for post in posts:
+            post_id = str(post.get("id", "")).strip()
+            text = str(post.get("text", "")).strip()
+            if not post_id or not text:
+                continue
+            if skip_replies and post.get("is_reply") is True:
+                continue
+            username = str(post.get("username") or "").strip().lstrip("@").lower()
+            if username and username in ignore_usernames:
+                continue
+
+            fetched_count += 1
+            if post_id in seen_set or post_id in candidates:
+                continue
+            enriched = dict(post)
+            if not enriched.get("_keyword_source"):
+                enriched["_keyword_source"] = default_kw
+            candidates[post_id] = enriched
+
     try:
         # 1. Fetch and deduplicate across all queries first (or load sample posts in test/dry mode)
         if test_sample:
             for post in build_sample_posts(now_dt):
                 fetched_count += 1
                 candidates[str(post["id"])] = post
+        elif data_source == "apify":
+            apify_cfg = profile.get("apify") if isinstance(profile.get("apify"), dict) else {}
+            actor_id = str(apify_cfg.get("actor") or apify_source.DEFAULT_APIFY_ACTOR).strip()
+            raw_queries = apify_cfg.get("queries") or profile.get("queries", [])
+            q_texts = [
+                str(e["q"] if isinstance(e, dict) else e).strip()
+                for e in raw_queries
+                if str(e["q"] if isinstance(e, dict) else e).strip()
+            ]
+            apify_limit = int(apify_cfg.get("limit_per_query", min(limit, 10)))
+            apify_sort = str(apify_cfg.get("search_sort", "recent"))
+            max_charge = float(
+                apify_cfg.get("max_total_charge_usd", apify_source.DEFAULT_MAX_CHARGE_USD)
+            )
+            posts, err = search_threads_apify(
+                apify_token,
+                q_texts,
+                since_unix,
+                actor_id=actor_id,
+                limit_per_query=apify_limit,
+                search_sort=apify_sort,
+                max_total_charge_usd=max_charge,
+            )
+            if err is not None:
+                http_status = err.get("http_status")
+                err_type = str(err.get("type") or "").lower()
+                msg = redact_secrets(str(err.get("message", "Unknown Apify error")), all_secrets)
+                print(f"[{profile_id}] Apify error ({actor_id}): {msg}")
+                if http_status in {401, 403}:
+                    send_runtime_error_alert(
+                        tg_token,
+                        tg_chat_id,
+                        f"{profile_name} — Apify API token invalid",
+                        "Verify APIFY_API_TOKEN in GitHub Actions Secrets.",
+                        secrets=all_secrets,
+                        dry_run=dry_run,
+                    )
+                    had_fatal_error = True
+                elif http_status == 402 or "limit" in err_type or "exceeded" in msg.lower():
+                    send_runtime_error_alert(
+                        tg_token,
+                        tg_chat_id,
+                        f"{profile_name} — Apify monthly credit limit reached",
+                        "Free $5 monthly credit exhausted; runs will resume after cycle reset.",
+                        secrets=all_secrets,
+                        dry_run=dry_run,
+                    )
+                    had_fatal_error = True
+                else:
+                    had_partial_error = True
+            else:
+                ingest_posts(posts, default_kw=q_texts[0] if len(q_texts) == 1 else "")
         else:
             for entry in profile.get("queries", []):
                 if isinstance(entry, dict):
@@ -488,24 +595,7 @@ def run_profile(
                     had_partial_error = True
                     continue
 
-                for post in posts:
-                    post_id = str(post.get("id", "")).strip()
-                    text = str(post.get("text", "")).strip()
-                    if not post_id or not text:
-                        continue
-                    if skip_replies and post.get("is_reply") is True:
-                        continue
-                    username = str(post.get("username") or "").strip().lstrip("@").lower()
-                    if username and username in ignore_usernames:
-                        continue
-
-                    fetched_count += 1
-                    if post_id in seen_set or post_id in candidates:
-                        continue
-                    enriched = dict(post)
-                    enriched["_keyword_source"] = q_text
-                    candidates[post_id] = enriched
-
+                ingest_posts(posts, default_kw=q_text)
                 time.sleep(0.4)
 
         # 2. Seed mode: mark current posts as seen without calling Gemini or Telegram
@@ -698,8 +788,9 @@ def run_profile(
         if dry_run
         else ("test_sample" if test_sample else ("seed" if seed_only else "watch"))
     )
+    source_label = "sample" if test_sample else data_source
     print(
-        f"[{profile_id}] mode={mode_label} | "
+        f"[{profile_id}] source={source_label} | mode={mode_label} | "
         f"fetched={fetched_count} | unique_new={len(candidates)} | "
         f"classified={classified_count} | alerts_sent={alerts_sent} | "
         f"sheets_logged={sheets_logged}"
@@ -719,7 +810,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--test-sample",
         action="store_true",
-        help="Use 3 synthetic Indonesian florist sample posts instead of calling Meta Threads API",
+        help="Use 3 synthetic Indonesian florist sample posts instead of calling live search APIs",
     )
     parser.add_argument(
         "--seed-only",
@@ -737,6 +828,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     threads_token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
+    apify_token = os.environ.get("APIFY_API_TOKEN", "").strip()
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
     seed_only = args.seed_only or env_bool("SEED_ONLY", default=False)
@@ -752,22 +844,57 @@ def main(argv: list[str] | None = None) -> int:
     fallback_tg_chat = os.environ.get("FLORIST_TELEGRAM_CHAT_ID", "").strip()
     all_secrets = (
         threads_token,
+        apify_token,
         gemini_api_key,
         fallback_tg_token,
         sheets_webhook_secret,
     )
 
-    if dry_run and not threads_token and not test_sample:
-        print("[watcher] dry-run without THREADS_ACCESS_TOKEN; using synthetic sample posts.")
+    profile_files = sorted(PROFILES_DIR.glob("*.json"))
+    if not profile_files:
+        print("No profiles found in profiles/.")
+        return 1
+
+    active_profiles: list[dict] = []
+    for path in profile_files:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+        if only_profile and profile.get("id") != only_profile:
+            continue
+        if not profile.get("enabled", False):
+            print(f"[{profile.get('id', path.stem)}] skipped (enabled=false)")
+            continue
+        active_profiles.append(profile)
+
+    if not active_profiles:
+        print("No enabled profiles matched.")
+        return 0
+
+    active_sources = {resolve_data_source(p) for p in active_profiles}
+    missing_meta = "meta" in active_sources and not threads_token
+    missing_apify = "apify" in active_sources and not apify_token
+
+    if dry_run and (missing_meta or missing_apify) and not test_sample:
+        print("[watcher] dry-run without live source token; using synthetic sample posts.")
         test_sample = True
 
-    if not test_sample and not threads_token:
+    if not test_sample and missing_meta:
         print("Missing THREADS_ACCESS_TOKEN.", file=sys.stderr)
         send_runtime_error_alert(
             fallback_tg_token,
             fallback_tg_chat,
             "missing configuration",
-            "THREADS_ACCESS_TOKEN is not set.",
+            "THREADS_ACCESS_TOKEN is not set (required by data_source=meta).",
+            secrets=all_secrets,
+            dry_run=dry_run,
+        )
+        return 1
+    if not test_sample and missing_apify:
+        print("Missing APIFY_API_TOKEN.", file=sys.stderr)
+        send_runtime_error_alert(
+            fallback_tg_token,
+            fallback_tg_chat,
+            "missing configuration",
+            "APIFY_API_TOKEN is not set (required by data_source=apify).",
             secrets=all_secrets,
             dry_run=dry_run,
         )
@@ -784,28 +911,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    profile_files = sorted(PROFILES_DIR.glob("*.json"))
-    if not profile_files:
-        print("No profiles found in profiles/.")
-        return 1
-
     exit_code = 0
-    ran_any = False
-
     try:
-        for path in profile_files:
-            profile = json.loads(path.read_text(encoding="utf-8"))
-            if only_profile and profile.get("id") != only_profile:
-                continue
-            if not profile.get("enabled", False):
-                print(f"[{profile.get('id', path.stem)}] skipped (enabled=false)")
-                continue
-            ran_any = True
+        for profile in active_profiles:
             exit_code = max(
                 exit_code,
                 run_profile(
                     profile,
                     threads_token=threads_token,
+                    apify_token=apify_token,
                     gemini_api_key=gemini_api_key,
                     gemini_model=gemini_model,
                     seed_only=seed_only,
@@ -829,8 +943,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    if not ran_any:
-        print("No enabled profiles matched.")
     return exit_code
 
 

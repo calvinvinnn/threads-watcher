@@ -2,8 +2,10 @@ name: Threads Lead Watcher
 
 on:
   schedule:
-    # UTC -> WIB (UTC+7): 23=06:00, 02=09:00, 05=12:00, 08=15:00, 11=18:00, 14=21:00, 17=00:00, 19=02:00
-    - cron: "0 2,5,8,11,14,17,19,23 * * *"
+    # Active-window schedule (WIB = UTC+7, sleeping 01:00-08:00 WIB):
+    # 09:00 & 13:00 WIB (02:00 & 06:00 UTC), 17:30 & 21:30 WIB (10:30 & 14:30 UTC)
+    - cron: "0 2,6 * * *"
+    - cron: "30 10,14 * * *"
   workflow_dispatch:
     inputs:
       seed_only:
@@ -11,7 +13,7 @@ on:
         type: boolean
         default: false
       test_sample:
-        description: "Test Gemini + Telegram with 3 sample posts (no Meta token needed)"
+        description: "Test Gemini + Telegram with 3 sample posts (no live search API needed)"
         type: boolean
         default: false
       dry_run:
@@ -33,7 +35,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +55,8 @@ jobs:
       - name: Run watcher
         env:
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
+          DATA_SOURCE: ${{ vars.DATA_SOURCE || '' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || '' }}
           FLORIST_TELEGRAM_TOKEN: ${{ secrets.FLORIST_TELEGRAM_TOKEN }}

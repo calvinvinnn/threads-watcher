@@ -2,6 +2,7 @@
   "id": "florist",
   "name": "Florist Watcher",
   "enabled": true,
+  "data_source": "apify",
   "telegram_token_env": "FLORIST_TELEGRAM_TOKEN",
   "telegram_chat_id_env": "FLORIST_TELEGRAM_CHAT_ID",
   "prompt_file": "prompts/florist.txt",
@@ -13,6 +14,16 @@
   "always_alert_terms": [],
   "ignore_usernames": [],
   "exclude_terms": [],
+  "apify": {
+    "actor": "pro100chok/threads-scraper-usage",
+    "limit_per_query": 9,
+    "max_total_charge_usd": 0.05,
+    "search_sort": "recent",
+    "queries": [
+      "florist",
+      "buket bunga"
+    ]
+  },
   "queries": [
     "rekomendasi florist jakarta",
     "cari florist jakarta",

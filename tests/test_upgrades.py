@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import apify_source
 import classifier
 from evals import run_eval, sync_false_positives
 import healthcheck
@@ -436,6 +437,155 @@ class TestFalsePositiveSync(unittest.TestCase):
             after = json.loads(ds_path.read_text(encoding="utf-8"))
             self.assertEqual(len(after["cases"]), orig_count + 1)
             self.assertEqual(after["cases"][-1]["id"], "fp-001")
+
+
+class TestApifySource(unittest.TestCase):
+    def test_normalize_apify_item_builds_permalink_and_filters_empty(self):
+        item = {
+            "code": "DTabc123",
+            "text": "Ada rekomen florist PIK besok?",
+            "username": "@buyer_pik",
+            "taken_at": 1798700000,
+            "source_target": "florist",
+        }
+        norm = apify_source.normalize_apify_item(item)
+        self.assertIsNotNone(norm)
+        self.assertEqual(norm["id"], "DTabc123")
+        self.assertEqual(norm["username"], "buyer_pik")
+        self.assertEqual(norm["permalink"], "https://www.threads.com/@buyer_pik/post/DTabc123")
+        self.assertEqual(norm["_keyword_source"], "florist")
+        self.assertFalse(norm["is_reply"])
+        self.assertTrue(norm["timestamp"].endswith("+0000"))
+
+        # Repost with empty text should be skipped
+        self.assertIsNone(apify_source.normalize_apify_item({"code": "X1", "text": "", "reposted_text": "foo"}))
+        # Error rows should be skipped
+        self.assertIsNone(apify_source.normalize_apify_item({"error": "rate limit"}))
+
+    def test_search_threads_apify_payload_and_redaction(self):
+        captured = {}
+
+        def fake_http(method, url, **kwargs):
+            captured["method"] = method
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            return 200, json.dumps(
+                [
+                    {
+                        "id": "p1",
+                        "code": "C1",
+                        "text": "Cari florist BSD besok",
+                        "username": "u1",
+                        "taken_at": 1798700000,
+                        "source_target": "florist",
+                    },
+                    {
+                        "id": "old",
+                        "code": "C0",
+                        "text": "Post lama banget",
+                        "username": "u0",
+                        "taken_at": 1700000000,
+                        "source_target": "florist",
+                    },
+                ]
+            )
+
+        posts, err = apify_source.search_threads_apify(
+            "apify_api_secret_token_xyz",
+            ["florist", "buket bunga"],
+            since_unix=1798690000,
+            actor_id="pro100chok/threads-scraper-usage",
+            limit_per_query=9,
+            max_total_charge_usd=0.05,
+            http_fn=fake_http,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["id"], "p1")
+        self.assertIn("pro100chok~threads-scraper-usage/run-sync-get-dataset-items", captured["url"])
+        self.assertEqual(captured["kwargs"]["headers"]["Authorization"], "Bearer apify_api_secret_token_xyz")
+        self.assertEqual(captured["kwargs"]["params"]["maxTotalChargeUsd"], "0.05")
+        self.assertEqual(captured["kwargs"]["json_body"]["targets"], ["florist", "buket bunga"])
+        self.assertEqual(captured["kwargs"]["json_body"]["maxItems"], 9)
+
+        # Error redacts Apify token
+        def err_http(_m, _u, **_kw):
+            return 401, json.dumps({"error": {"message": "Bad token apify_api_secret_token_xyz"}})
+
+        posts_err, err_obj = apify_source.search_threads_apify(
+            "apify_api_secret_token_xyz",
+            ["florist"],
+            since_unix=1798690000,
+            http_fn=err_http,
+        )
+        self.assertEqual(posts_err, [])
+        self.assertEqual(err_obj["http_status"], 401)
+        self.assertNotIn("apify_api_secret_token_xyz", err_obj["message"])
+
+    @patch.dict("os.environ", {"TEST_TG_TOKEN": "tok", "TEST_TG_CHAT": "123"}, clear=False)
+    @patch("watch_threads.time.sleep", return_value=None)
+    @patch("watch_threads.send_telegram")
+    @patch("watch_threads.classify_batch")
+    @patch("watch_threads.search_threads_apify")
+    def test_run_profile_with_apify_source(
+        self, mock_apify, mock_classify, mock_telegram, _mock_sleep
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_path = Path(tmp) / "prompt.txt"
+            prompt_path.write_text("Now: {{NOW_WIB}}\nPosts: {{POSTS_JSON}}", encoding="utf-8")
+            profile = {
+                "id": "florist",
+                "name": "Florist Watcher",
+                "enabled": True,
+                "data_source": "apify",
+                "telegram_token_env": "TEST_TG_TOKEN",
+                "telegram_chat_id_env": "TEST_TG_CHAT",
+                "prompt_file": str(prompt_path),
+                "skip_replies": True,
+                "apify": {
+                    "actor": "pro100chok/threads-scraper-usage",
+                    "limit_per_query": 9,
+                    "max_total_charge_usd": 0.05,
+                    "queries": ["florist", "buket bunga"],
+                },
+                "queries": ["fallback_meta_query"],
+            }
+            mock_apify.return_value = (
+                [
+                    {
+                        "id": "ap1",
+                        "username": "buyer_pik",
+                        "text": "Rekomen florist PIK dong buat besok",
+                        "timestamp": "2026-12-31T06:00:00+0000",
+                        "is_reply": False,
+                        "permalink": "https://www.threads.com/@buyer_pik/post/ap1",
+                        "_keyword_source": "florist",
+                    }
+                ],
+                None,
+            )
+            mock_classify.return_value = {
+                "ap1": {
+                    "id": "ap1",
+                    "lead": True,
+                    "urgency": "urgent",
+                    "category": "Hand Bouquet",
+                    "area": "PIK",
+                    "reason": "Buyer looking for PIK florist tomorrow",
+                }
+            }
+            rc = watch_threads.run_profile(
+                profile,
+                threads_token="",
+                apify_token="apify_tok",
+                gemini_api_key="gem_key",
+                gemini_model="gemini-3.5-flash-lite",
+                state_dir=Path(tmp),
+            )
+            self.assertEqual(rc, 0)
+            mock_apify.assert_called_once()
+            self.assertEqual(mock_apify.call_args[0][1], ["florist", "buket bunga"])
+            mock_telegram.assert_called_once()
 
 
 if __name__ == "__main__":
