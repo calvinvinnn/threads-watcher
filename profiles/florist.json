@@ -16,12 +16,14 @@
   "exclude_terms": [],
   "apify": {
     "actor": "pro100chok/threads-scraper-usage",
-    "limit_per_query": 9,
+    "limit_per_query": 6,
     "max_total_charge_usd": 0.05,
     "search_sort": "recent",
     "queries": [
-      "florist",
-      "buket bunga"
+      "rekomendasi florist",
+      "cari florist",
+      "buket bunga",
+      "beli bunga"
     ]
   },
   "queries": [
