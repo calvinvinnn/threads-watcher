@@ -6,7 +6,7 @@
   "sheets_enabled": true,
   "telegram_buttons": "crm",
   "tag_labels": {
-    "urgent": "🔴 NEED HELP",
+    "urgent": "💬 Need Reply",
     "later": ""
   },
   "telegram_token_env": "FLORIST_TELEGRAM_TOKEN",

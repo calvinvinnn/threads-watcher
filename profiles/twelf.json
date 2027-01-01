@@ -6,7 +6,7 @@
   "sheets_enabled": false,
   "telegram_buttons": "claim_only",
   "tag_labels": {
-    "urgent": "💬 NEED REPLY",
+    "urgent": "💬 Need Reply",
     "later": ""
   },
   "telegram_token_env": "TWELF_TELEGRAM_TOKEN",

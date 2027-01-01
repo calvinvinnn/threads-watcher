@@ -594,17 +594,17 @@ class TestMultiProfileTagsAndTwelf(unittest.TestCase):
         florist = json.loads((repo_root / "profiles" / "florist.json").read_text(encoding="utf-8"))
         twelf = json.loads((repo_root / "profiles" / "twelf.json").read_text(encoding="utf-8"))
 
-        # Florist displays NEED HELP for urgent leads
-        self.assertEqual(florist["tag_labels"]["urgent"], "🔴 NEED HELP")
+        # Florist displays Need Reply for urgent leads
+        self.assertEqual(florist["tag_labels"]["urgent"], "💬 Need Reply")
         florist_msg = watch_threads.format_alert(
             florist["name"],
             {"urgency": "urgent", "area": "PIK"},
             {"id": "1", "text": "Butuh buket besok"},
             tag_labels=florist["tag_labels"],
         )
-        self.assertIn("<b>Tag:</b> 🔴 NEED HELP", florist_msg)
+        self.assertIn("<b>Tag:</b> 💬 Need Reply", florist_msg)
 
-        # TWELF starts disabled, claim-only, no Sheets, NEED REPLY for BSD cafe leads
+        # TWELF starts disabled, claim-only, no Sheets, Need Reply for BSD cafe leads
         self.assertFalse(twelf["enabled"])
         self.assertFalse(twelf["sheets_enabled"])
         self.assertEqual(twelf["telegram_buttons"], "claim_only")
@@ -619,7 +619,7 @@ class TestMultiProfileTagsAndTwelf(unittest.TestCase):
             {"id": "2", "text": "Rekomendasi cafe di BSD dong"},
             tag_labels=twelf["tag_labels"],
         )
-        self.assertIn("<b>Tag:</b> 💬 NEED REPLY", twelf_lead_msg)
+        self.assertIn("<b>Tag:</b> 💬 Need Reply", twelf_lead_msg)
 
         twelf_mention_msg = watch_threads.format_alert(
             twelf["name"],
@@ -690,7 +690,7 @@ class TestMultiProfileTagsAndTwelf(unittest.TestCase):
         mock_telegram.assert_called_once()
         sent_text = mock_telegram.call_args[0][2]
         sent_markup = mock_telegram.call_args[1]["reply_markup"]
-        self.assertIn("<b>Tag:</b> 💬 NEED REPLY", sent_text)
+        self.assertIn("<b>Tag:</b> 💬 Need Reply", sent_text)
         self.assertNotIn("Open CRM Sheet", sent_text)
         self.assertNotIn("Lead ID:", sent_text)
         self.assertEqual([b["text"] for b in sent_markup["inline_keyboard"][0]], ["Claim"])
