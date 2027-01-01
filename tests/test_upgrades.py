@@ -588,5 +588,113 @@ class TestApifySource(unittest.TestCase):
             mock_telegram.assert_called_once()
 
 
+class TestMultiProfileTagsAndTwelf(unittest.TestCase):
+    def test_florist_and_twelf_profiles_and_tags(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        florist = json.loads((repo_root / "profiles" / "florist.json").read_text(encoding="utf-8"))
+        twelf = json.loads((repo_root / "profiles" / "twelf.json").read_text(encoding="utf-8"))
+
+        # Florist displays NEED HELP for urgent leads
+        self.assertEqual(florist["tag_labels"]["urgent"], "🔴 NEED HELP")
+        florist_msg = watch_threads.format_alert(
+            florist["name"],
+            {"urgency": "urgent", "area": "PIK"},
+            {"id": "1", "text": "Butuh buket besok"},
+            tag_labels=florist["tag_labels"],
+        )
+        self.assertIn("<b>Tag:</b> 🔴 NEED HELP", florist_msg)
+
+        # TWELF starts disabled, claim-only, no Sheets, NEED REPLY for BSD cafe leads
+        self.assertFalse(twelf["enabled"])
+        self.assertFalse(twelf["sheets_enabled"])
+        self.assertEqual(twelf["telegram_buttons"], "claim_only")
+        self.assertEqual(twelf["apify"]["queries"], ["twelf cafe", "cafe bsd"])
+        prompt_text = (repo_root / twelf["prompt_file"]).read_text(encoding="utf-8")
+        self.assertEqual(prompt_text.count("{{NOW_WIB}}"), 1)
+        self.assertEqual(prompt_text.count("{{POSTS_JSON}}"), 1)
+
+        twelf_lead_msg = watch_threads.format_alert(
+            twelf["name"],
+            {"urgency": "urgent", "area": "BSD"},
+            {"id": "2", "text": "Rekomendasi cafe di BSD dong"},
+            tag_labels=twelf["tag_labels"],
+        )
+        self.assertIn("<b>Tag:</b> 💬 NEED REPLY", twelf_lead_msg)
+
+        twelf_mention_msg = watch_threads.format_alert(
+            twelf["name"],
+            {"urgency": "later", "area": "BSD"},
+            {"id": "3", "text": "Twelf cafe lagi dibangun ya di BSD?"},
+            tag_labels=twelf["tag_labels"],
+        )
+        self.assertNotIn("Tag:", twelf_mention_msg)
+
+        # Claim-only button markup has only Claim (no Paid / ❌)
+        markup = watch_threads.build_lead_reply_markup("th_2", mode="claim_only")
+        row = markup["inline_keyboard"][0]
+        self.assertEqual([b["text"] for b in row], ["Claim"])
+        self.assertEqual(row[0]["callback_data"], "claim_only:th_2")
+
+    @patch.dict("os.environ", {"TWELF_TELEGRAM_TOKEN": "tw_tok", "TWELF_TELEGRAM_CHAT_ID": "999"}, clear=False)
+    @patch("watch_threads.time.sleep", return_value=None)
+    @patch("watch_threads._log_lead_to_sheets")
+    @patch("watch_threads.send_telegram")
+    @patch("watch_threads.classify_batch")
+    @patch("watch_threads.search_threads_apify")
+    def test_twelf_profile_skips_sheets_and_sends_claim_only(
+        self, mock_apify, mock_classify, mock_telegram, mock_sheets, _mock_sleep
+    ):
+        repo_root = Path(__file__).resolve().parent.parent
+        twelf = json.loads((repo_root / "profiles" / "twelf.json").read_text(encoding="utf-8"))
+        twelf["enabled"] = True
+        twelf["prompt_file"] = str(repo_root / twelf["prompt_file"])
+
+        mock_apify.return_value = (
+            [
+                {
+                    "id": "tw1",
+                    "username": "coffee_lover",
+                    "text": "Ada rekomen cafe buat wfc di BSD gak?",
+                    "timestamp": "2026-12-31T10:00:00+0000",
+                    "is_reply": False,
+                    "permalink": "https://www.threads.com/@coffee_lover/post/tw1",
+                    "_keyword_source": "cafe bsd",
+                }
+            ],
+            None,
+        )
+        mock_classify.return_value = {
+            "tw1": {
+                "id": "tw1",
+                "lead": True,
+                "urgency": "urgent",
+                "category": "BSD Cafe Lead",
+                "area": "BSD",
+                "reason": "Asking for BSD cafe recommendation",
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = watch_threads.run_profile(
+                twelf,
+                threads_token="",
+                apify_token="apify_tok",
+                gemini_api_key="gem_key",
+                gemini_model="gemini-3.5-flash-lite",
+                sheets_webhook_url="https://script.google.com/macros/s/fake/exec",
+                sheets_webhook_secret="sec",
+                sheets_view_url="https://docs.google.com/spreadsheets/d/abc",
+                state_dir=Path(tmp),
+            )
+        self.assertEqual(rc, 0)
+        mock_sheets.assert_not_called()
+        mock_telegram.assert_called_once()
+        sent_text = mock_telegram.call_args[0][2]
+        sent_markup = mock_telegram.call_args[1]["reply_markup"]
+        self.assertIn("<b>Tag:</b> 💬 NEED REPLY", sent_text)
+        self.assertNotIn("Open CRM Sheet", sent_text)
+        self.assertNotIn("Lead ID:", sent_text)
+        self.assertEqual([b["text"] for b in sent_markup["inline_keyboard"][0]], ["Claim"])
+
+
 if __name__ == "__main__":
     unittest.main()

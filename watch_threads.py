@@ -54,9 +54,18 @@ def github_run_url() -> str:
     return ""
 
 
-def build_lead_reply_markup(lead_id: str) -> dict:
-    """Build 1-tap inline CRM buttons for Telegram lead alerts (<=64 byte callback_data)."""
+def build_lead_reply_markup(lead_id: str, mode: str = "crm") -> dict | None:
+    """Build 1-tap inline buttons for Telegram lead alerts (<=64 byte callback_data)."""
+    clean_mode = str(mode or "crm").strip().lower()
+    if clean_mode == "none":
+        return None
     short_id = str(lead_id or "").strip()[:48]
+    if clean_mode == "claim_only":
+        return {
+            "inline_keyboard": [
+                [{"text": "Claim", "callback_data": f"claim_only:{short_id}"}]
+            ]
+        }
     return {
         "inline_keyboard": [
             [
@@ -305,9 +314,18 @@ def format_alert(
     keyword_source: str = "",
     sheets_view_url: str = "",
     include_lead_id: bool = False,
+    tag_labels: dict | None = None,
 ) -> str:
     urgency_tier = normalize_urgency_tier(result.get("urgency"))
     is_urgent = urgency_tier == "URGENT"
+    if isinstance(tag_labels, dict):
+        tag_text = str(
+            tag_labels.get("urgent", "")
+            if is_urgent
+            else tag_labels.get("later", tag_labels.get("normal", ""))
+        ).strip()
+    else:
+        tag_text = "🔴 URGENT" if is_urgent else ""
 
     area = html.escape(str(result.get("area") or "").strip())
     username = html.escape(str(post.get("username") or "").strip())
@@ -327,8 +345,8 @@ def format_alert(
     lines: list[str] = []
     if is_test:
         lines.append("<b>🧪 TEST</b>")
-    if is_urgent:
-        lines.append("<b>Tag:</b> 🔴 URGENT")
+    if tag_text:
+        lines.append(f"<b>Tag:</b> {html.escape(tag_text)}")
     if area:
         lines.append(f"<b>Area:</b> {area}")
     if posted_wib:
@@ -458,6 +476,13 @@ def run_profile(
     limit = int(profile.get("limit_per_query", 50))
     always_terms = profile.get("always_alert_terms", [])
     exclude_terms = profile.get("exclude_terms", [])
+    tag_labels = profile.get("tag_labels") if isinstance(profile.get("tag_labels"), dict) else None
+    sheets_enabled = bool(profile.get("sheets_enabled", True))
+    telegram_buttons = str(
+        profile.get("telegram_buttons") or ("crm" if sheets_enabled else "claim_only")
+    ).strip().lower()
+    effective_sheets_webhook_url = sheets_webhook_url if sheets_enabled else ""
+    effective_sheets_view_url = sheets_view_url if sheets_enabled else ""
     ignore_usernames = {
         str(u).strip().lstrip("@").lower()
         for u in profile.get("ignore_usernames", [])
@@ -474,8 +499,9 @@ def run_profile(
     consecutive_gemini_errors = 0
     sheets_disabled_logged = [False]
 
-    if not sheets_webhook_url:
-        print(f"[{profile_id}] SHEETS_WEBHOOK_URL not set; Google Sheets CRM logging disabled.")
+    if not effective_sheets_webhook_url:
+        if sheets_enabled:
+            print(f"[{profile_id}] SHEETS_WEBHOOK_URL not set; Google Sheets CRM logging disabled.")
         sheets_disabled_logged[0] = True
 
     def ingest_posts(posts: list[dict], default_kw: str = "") -> None:
@@ -629,15 +655,21 @@ def run_profile(
                         result,
                         post,
                         is_test=test_sample,
-                        sheets_view_url=sheets_view_url,
-                        include_lead_id=bool(sheets_webhook_url or sheets_view_url),
+                        sheets_view_url=effective_sheets_view_url,
+                        include_lead_id=bool(effective_sheets_webhook_url or effective_sheets_view_url),
+                        tag_labels=tag_labels,
                     )
                     if dry_run:
                         print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                         alerts_sent += 1
                     else:
                         lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
-                        markup = build_lead_reply_markup(lead_id) if sheets_webhook_url else None
+                        if telegram_buttons == "claim_only":
+                            markup = build_lead_reply_markup(lead_id, mode="claim_only")
+                        elif telegram_buttons == "crm" and effective_sheets_webhook_url:
+                            markup = build_lead_reply_markup(lead_id, mode="crm")
+                        else:
+                            markup = None
                         try:
                             if markup:
                                 send_telegram(tg_token, tg_chat_id, alert_html, reply_markup=markup)
@@ -653,12 +685,12 @@ def run_profile(
                             had_partial_error = True
                             continue
 
-                    if _log_lead_to_sheets(
+                    if effective_sheets_webhook_url and _log_lead_to_sheets(
                         profile_id=profile_id,
                         post=post,
                         result=result,
                         now_dt=now_dt,
-                        sheets_webhook_url=sheets_webhook_url,
+                        sheets_webhook_url=effective_sheets_webhook_url,
                         sheets_webhook_secret=sheets_webhook_secret,
                         dry_run=dry_run or test_sample,
                         sheets_disabled_logged=sheets_disabled_logged,
@@ -737,15 +769,23 @@ def run_profile(
                             result,
                             post,
                             is_test=test_sample,
-                            sheets_view_url=sheets_view_url,
-                            include_lead_id=bool(sheets_webhook_url or sheets_view_url),
+                            sheets_view_url=effective_sheets_view_url,
+                            include_lead_id=bool(
+                                effective_sheets_webhook_url or effective_sheets_view_url
+                            ),
+                            tag_labels=tag_labels,
                         )
                         if dry_run:
                             print(f"[{profile_id}] dry-run Telegram alert ({post_id}):\n{alert_html}")
                             alerts_sent += 1
                         else:
                             lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
-                            markup = build_lead_reply_markup(lead_id) if sheets_webhook_url else None
+                            if telegram_buttons == "claim_only":
+                                markup = build_lead_reply_markup(lead_id, mode="claim_only")
+                            elif telegram_buttons == "crm" and effective_sheets_webhook_url:
+                                markup = build_lead_reply_markup(lead_id, mode="crm")
+                            else:
+                                markup = None
                             try:
                                 if markup:
                                     send_telegram(
@@ -764,12 +804,12 @@ def run_profile(
                                 continue
 
                         # Sheets CRM logging runs after Telegram and never blocks alert delivery
-                        if _log_lead_to_sheets(
+                        if effective_sheets_webhook_url and _log_lead_to_sheets(
                             profile_id=profile_id,
                             post=post,
                             result=result,
                             now_dt=now_dt,
-                            sheets_webhook_url=sheets_webhook_url,
+                            sheets_webhook_url=effective_sheets_webhook_url,
                             sheets_webhook_secret=sheets_webhook_secret,
                             dry_run=dry_run or test_sample,
                             sheets_disabled_logged=sheets_disabled_logged,

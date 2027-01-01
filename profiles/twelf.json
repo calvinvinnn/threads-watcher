@@ -1,0 +1,37 @@
+{
+  "id": "twelf",
+  "name": "TWELF Cafe Watcher",
+  "enabled": false,
+  "data_source": "apify",
+  "sheets_enabled": false,
+  "telegram_buttons": "claim_only",
+  "tag_labels": {
+    "urgent": "💬 NEED REPLY",
+    "later": ""
+  },
+  "telegram_token_env": "TWELF_TELEGRAM_TOKEN",
+  "telegram_chat_id_env": "TWELF_TELEGRAM_CHAT_ID",
+  "prompt_file": "prompts/twelf.txt",
+  "search_type": "RECENT",
+  "search_mode": "KEYWORD",
+  "limit_per_query": 30,
+  "skip_replies": true,
+  "initial_lookback_hours": 24,
+  "always_alert_terms": [],
+  "ignore_usernames": [],
+  "exclude_terms": [],
+  "apify": {
+    "actor": "pro100chok/threads-scraper-usage",
+    "limit_per_query": 10,
+    "max_total_charge_usd": 0.05,
+    "search_sort": "recent",
+    "queries": [
+      "twelf cafe",
+      "cafe bsd"
+    ]
+  },
+  "queries": [
+    "twelf cafe",
+    "cafe bsd"
+  ]
+}

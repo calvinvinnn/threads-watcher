@@ -5,9 +5,11 @@
  *   - WEBHOOK_SECRET     : strong random string (matches GitHub Secret SHEETS_WEBHOOK_SECRET)
  *   - TELEGRAM_BOT_TOKEN : florist Telegram bot token (for 1-tap buttons, /paid, & receipt OCR)
  *   - TELEGRAM_CHAT_ID   : florist Telegram group chat ID (restricts bot actions to your group)
- *   - WEB_APP_URL        : your deployed Web App URL (used once by registerTelegramWebhook())
- *   - GEMINI_API_KEY     : Google AI Studio key (optional; enables bukti transfer photo -> Paid OCR)
- *   - GEMINI_MODEL       : optional override (defaults to gemini-3.5-flash-lite)
+ *   - WEB_APP_URL             : your deployed Web App URL (used once by registerTelegramWebhook())
+ *   - GEMINI_API_KEY          : Google AI Studio key (optional; enables bukti transfer photo -> Paid OCR)
+ *   - GEMINI_MODEL            : optional override (defaults to gemini-3.5-flash-lite)
+ *   - TWELF_TELEGRAM_BOT_TOKEN: optional TWELF Cafe Telegram bot token (for claim-only button)
+ *   - TWELF_TELEGRAM_CHAT_ID  : optional TWELF Cafe Telegram group chat ID
  *
  * Updating an existing deployment:
  *   Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy
@@ -90,6 +92,30 @@ function registerTelegramWebhook() {
     ],
   });
   Logger.log('setMyCommands response: ' + JSON.stringify(cmdRes));
+  return res;
+}
+
+/**
+ * One-time helper for TWELF Cafe bot (claim-only button, no Sheets writes).
+ * Requires Script Properties: WEBHOOK_SECRET, TWELF_TELEGRAM_BOT_TOKEN, WEB_APP_URL.
+ */
+function registerTwelfTelegramWebhook() {
+  const props = PropertiesService.getScriptProperties();
+  const secret = (props.getProperty('WEBHOOK_SECRET') || '').trim();
+  const botToken = (props.getProperty('TWELF_TELEGRAM_BOT_TOKEN') || '').trim();
+  const webAppUrl = (props.getProperty('WEB_APP_URL') || '').trim();
+
+  if (!secret || !botToken || !webAppUrl) {
+    throw new Error('Set WEBHOOK_SECRET, TWELF_TELEGRAM_BOT_TOKEN, and WEB_APP_URL in Script Properties first.');
+  }
+
+  const webhookUrl = `${webAppUrl}?tg_secret=${encodeURIComponent(secret)}&bot=twelf`;
+  const res = tgApi_(botToken, 'setWebhook', {
+    url: webhookUrl,
+    allowed_updates: ['callback_query'],
+    drop_pending_updates: true,
+  });
+  Logger.log('TWELF setWebhook response: ' + JSON.stringify(res));
   return res;
 }
 
@@ -323,21 +349,29 @@ function extractTargetFromReply_(replyMsg) {
   return '';
 }
 
-function handleTelegramUpdate_(update, props) {
-  const botToken = (props.getProperty('TELEGRAM_BOT_TOKEN') || '').trim();
-  const allowedChatId = (props.getProperty('TELEGRAM_CHAT_ID') || '').trim();
+function handleTelegramUpdate_(update, props, botKey) {
+  const isTwelf = String(botKey || 'florist').toLowerCase() === 'twelf';
+  const botToken = (
+    props.getProperty(isTwelf ? 'TWELF_TELEGRAM_BOT_TOKEN' : 'TELEGRAM_BOT_TOKEN') || ''
+  ).trim();
+  const allowedChatId = (
+    props.getProperty(isTwelf ? 'TWELF_TELEGRAM_CHAT_ID' : 'TELEGRAM_CHAT_ID') || ''
+  ).trim();
   if (!botToken) {
-    return jsonResponse_({ ok: false, error: 'TELEGRAM_BOT_TOKEN not configured' });
+    return jsonResponse_({ ok: false, error: 'Bot token not configured' });
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let leads = ss.getSheetByName(LEADS_SHEET);
-  if (!leads) {
-    setupSheet();
+  let leads = null;
+  if (!isTwelf) {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
     leads = ss.getSheetByName(LEADS_SHEET);
+    if (!leads) {
+      setupSheet();
+      leads = ss.getSheetByName(LEADS_SHEET);
+    }
   }
 
-  // 1. Inline button taps (✋ Claim / DM, 💰 Paid, ❌ Lost, ❌ Spam)
+  // 1. Inline button taps (Claim, Paid, Lost, ❌)
   if (update.callback_query) {
     const cq = update.callback_query;
     const msg = cq.message || {};
@@ -355,6 +389,28 @@ function handleTelegramUpdate_(update, props) {
 
     if (action === 'noop') {
       tgApi_(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Sudah tercatat 👍' });
+      return jsonResponse_({ ok: true });
+    }
+
+    if (action === 'claim_only' || (isTwelf && action === 'claim')) {
+      tgApi_(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `Claimed by ${actor}`,
+      });
+      tgApi_(botToken, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `Claimed by ${actor} · ${clock} WIB`, callback_data: `noop:${leadId}` }],
+          ],
+        },
+      });
+      return jsonResponse_({ ok: true, action: 'claim_only', lead_id: leadId });
+    }
+
+    if (isTwelf || !leads) {
+      tgApi_(botToken, 'answerCallbackQuery', { callback_query_id: cq.id });
       return jsonResponse_({ ok: true });
     }
 
@@ -441,6 +497,10 @@ function handleTelegramUpdate_(update, props) {
 
     tgApi_(botToken, 'answerCallbackQuery', { callback_query_id: cq.id });
     return jsonResponse_({ ok: true });
+  }
+
+  if (isTwelf || !leads) {
+    return jsonResponse_({ ok: true, ignored: 'claim_only_bot' });
   }
 
   // 2. Paid amount via ForceReply (plain "450k") OR slash command ("/paid @user 450k" / reply "/paid 450k")
@@ -917,7 +977,8 @@ function doPost(e) {
     const tgSecret = (e && e.parameter && e.parameter.tg_secret) ? String(e.parameter.tg_secret).trim() : '';
     if (tgSecret) {
       if (tgSecret === expectedSecret) {
-        handleTelegramUpdate_(payload, props);
+        const botKey = (e && e.parameter && e.parameter.bot) ? String(e.parameter.bot).trim() : 'florist';
+        handleTelegramUpdate_(payload, props, botKey);
       }
       return;
     }

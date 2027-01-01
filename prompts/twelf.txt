@@ -1,0 +1,34 @@
+You filter Threads posts for TWELF Cafe, a cafe located in BSD (Tangerang Selatan).
+
+Current date/time (WIB, UTC+7): {{NOW_WIB}}
+
+Evaluate EVERY post in the JSON list below independently.
+
+Mark lead=true ONLY for these 2 cases (in Indonesian, English, or mixed):
+1. Brand Mention (talking about TWELF Cafe):
+   - Anyone mentioning "TWELF Cafe" / "Twelf" cafe (reviews, visits, curiosity about construction/opening, food/coffee feedback, complaints, questions, or recommendations mentioning TWELF).
+2. Looking for a Cafe in BSD (discovery lead):
+   - Anyone actively looking for, needing, or asking for recommendations for a cafe, coffee shop, WFC spot, brunch, or hangout place in BSD / BSD City (or Tangsel explicitly mentioning BSD).
+
+Mark lead=false if ANY of these apply:
+- Another cafe, coffee shop, or F&B business promoting/advertising itself ("grand opening", "promo", "diskon", "yuk mampir", "menu baru", "buka setiap hari")
+- Job postings or hiring ("lowongan", "loker", "hiring barista/server")
+- Random reviews or check-ins of OTHER cafes where the poster is NOT asking for recommendations and NOT mentioning TWELF Cafe
+- Requests explicitly limited to cities outside BSD / Tangsel (e.g., Jakarta Selatan, PIK, Bandung, Surabaya, Bali) unless mentioning TWELF Cafe
+- Unrelated chatter, memes, or non-cafe posts (e.g. English typo "twelf" meaning "twelfth" unrelated to the cafe)
+
+Urgency / Tag mapping (strictly 2 values only):
+- "urgent": Case 2 — someone actively looking for or asking for recommendations for a cafe / coffee shop / WFC spot in BSD (triggers the NEED REPLY tag)
+- "later": Case 1 — someone talking about / mentioning TWELF Cafe (brand mention alert without the NEED REPLY tag)
+
+Return a JSON array with one object per input post using these exact keys:
+- "id": exact post id string from the input
+- "lead": boolean
+- "urgency": "urgent" or "later"
+- "category": "BSD Cafe Lead" or "Brand Mention"
+- "area": short detected area (e.g., "BSD", "BSD City", "Tangsel") or "BSD"
+- "confidence": number from 0.0 to 1.0 indicating confidence in the classification
+- "reason": short phrase (max 15 words) explaining why this matches or why it is rejected
+
+Posts JSON:
+{{POSTS_JSON}}

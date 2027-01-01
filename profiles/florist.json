@@ -3,6 +3,12 @@
   "name": "Florist Watcher",
   "enabled": true,
   "data_source": "apify",
+  "sheets_enabled": true,
+  "telegram_buttons": "crm",
+  "tag_labels": {
+    "urgent": "🔴 NEED HELP",
+    "later": ""
+  },
   "telegram_token_env": "FLORIST_TELEGRAM_TOKEN",
   "telegram_chat_id_env": "FLORIST_TELEGRAM_CHAT_ID",
   "prompt_file": "prompts/florist.txt",
