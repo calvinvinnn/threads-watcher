@@ -4,7 +4,8 @@
   "enabled": true,
   "data_source": "apify",
   "sheets_enabled": true,
-  "telegram_buttons": "crm",
+  "show_crm_link": false,
+  "telegram_buttons": "spam_only",
   "tag_labels": {
     "urgent": "💬 Need Reply",
     "later": ""

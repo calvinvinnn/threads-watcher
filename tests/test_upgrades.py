@@ -594,8 +594,13 @@ class TestMultiProfileTagsAndTwelf(unittest.TestCase):
         florist = json.loads((repo_root / "profiles" / "florist.json").read_text(encoding="utf-8"))
         twelf = json.loads((repo_root / "profiles" / "twelf.json").read_text(encoding="utf-8"))
 
-        # Florist displays Need Reply for urgent leads
+        # Florist displays Need Reply, spam_only (❌), and hides CRM link in Telegram
         self.assertEqual(florist["tag_labels"]["urgent"], "💬 Need Reply")
+        self.assertEqual(florist["telegram_buttons"], "spam_only")
+        self.assertFalse(florist["show_crm_link"])
+        spam_markup = watch_threads.build_lead_reply_markup("th_1", mode="spam_only")
+        self.assertEqual([b["text"] for b in spam_markup["inline_keyboard"][0]], ["❌"])
+        self.assertEqual(spam_markup["inline_keyboard"][0][0]["callback_data"], "spam:th_1")
         florist_msg = watch_threads.format_alert(
             florist["name"],
             {"urgency": "urgent", "area": "PIK"},
@@ -603,6 +608,8 @@ class TestMultiProfileTagsAndTwelf(unittest.TestCase):
             tag_labels=florist["tag_labels"],
         )
         self.assertIn("<b>Tag:</b> 💬 Need Reply", florist_msg)
+        self.assertNotIn("Open CRM Sheet", florist_msg)
+        self.assertNotIn("Lead ID:", florist_msg)
 
         # TWELF starts disabled, claim-only, no Sheets, Need Reply for BSD cafe leads
         self.assertFalse(twelf["enabled"])

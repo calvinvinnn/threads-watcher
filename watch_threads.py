@@ -66,6 +66,12 @@ def build_lead_reply_markup(lead_id: str, mode: str = "crm") -> dict | None:
                 [{"text": "Claim", "callback_data": f"claim_only:{short_id}"}]
             ]
         }
+    if clean_mode == "spam_only":
+        return {
+            "inline_keyboard": [
+                [{"text": "❌", "callback_data": f"spam:{short_id}"}]
+            ]
+        }
     return {
         "inline_keyboard": [
             [
@@ -478,11 +484,13 @@ def run_profile(
     exclude_terms = profile.get("exclude_terms", [])
     tag_labels = profile.get("tag_labels") if isinstance(profile.get("tag_labels"), dict) else None
     sheets_enabled = bool(profile.get("sheets_enabled", True))
+    show_crm_link = bool(profile.get("show_crm_link", sheets_enabled))
     telegram_buttons = str(
         profile.get("telegram_buttons") or ("crm" if sheets_enabled else "claim_only")
     ).strip().lower()
     effective_sheets_webhook_url = sheets_webhook_url if sheets_enabled else ""
-    effective_sheets_view_url = sheets_view_url if sheets_enabled else ""
+    effective_sheets_view_url = sheets_view_url if (sheets_enabled and show_crm_link) else ""
+    show_lead_id = bool(show_crm_link and (effective_sheets_webhook_url or effective_sheets_view_url))
     ignore_usernames = {
         str(u).strip().lstrip("@").lower()
         for u in profile.get("ignore_usernames", [])
@@ -656,7 +664,7 @@ def run_profile(
                         post,
                         is_test=test_sample,
                         sheets_view_url=effective_sheets_view_url,
-                        include_lead_id=bool(effective_sheets_webhook_url or effective_sheets_view_url),
+                        include_lead_id=show_lead_id,
                         tag_labels=tag_labels,
                     )
                     if dry_run:
@@ -666,6 +674,8 @@ def run_profile(
                         lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
                         if telegram_buttons == "claim_only":
                             markup = build_lead_reply_markup(lead_id, mode="claim_only")
+                        elif telegram_buttons == "spam_only" and effective_sheets_webhook_url:
+                            markup = build_lead_reply_markup(lead_id, mode="spam_only")
                         elif telegram_buttons == "crm" and effective_sheets_webhook_url:
                             markup = build_lead_reply_markup(lead_id, mode="crm")
                         else:
@@ -770,9 +780,7 @@ def run_profile(
                             post,
                             is_test=test_sample,
                             sheets_view_url=effective_sheets_view_url,
-                            include_lead_id=bool(
-                                effective_sheets_webhook_url or effective_sheets_view_url
-                            ),
+                            include_lead_id=show_lead_id,
                             tag_labels=tag_labels,
                         )
                         if dry_run:
@@ -782,6 +790,8 @@ def run_profile(
                             lead_id = make_lead_id(post_id, str(post.get("permalink") or ""))
                             if telegram_buttons == "claim_only":
                                 markup = build_lead_reply_markup(lead_id, mode="claim_only")
+                            elif telegram_buttons == "spam_only" and effective_sheets_webhook_url:
+                                markup = build_lead_reply_markup(lead_id, mode="spam_only")
                             elif telegram_buttons == "crm" and effective_sheets_webhook_url:
                                 markup = build_lead_reply_markup(lead_id, mode="crm")
                             else:
